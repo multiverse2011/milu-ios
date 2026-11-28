@@ -18,6 +18,16 @@ private nonisolated final class DecoderEvents: @unchecked Sendable {
     var frames = 0
 }
 
+/// デコードしたコマの形式に、圧縮側の形式の拡張が残っているか (`media` の列の上だけで触る)
+private nonisolated final class DecodedFormat: @unchecked Sendable {
+    var source: CMFormatDescription?
+    var expected: [String] = []
+    var frames = 0
+    var missing: [String] = []
+    var mismatched: [String] = []
+    var failures: [OSStatus] = []
+}
+
 @Suite @MainActor struct VideoDecoderTests {
     private func videoTrackAndSamples() throws -> (FMP4Track, [FMP4Sample]) {
         var tracks: [FMP4Track] = []
@@ -247,6 +257,57 @@ private nonisolated final class DecoderEvents: @unchecked Sendable {
         let snapshot = MediaQueue.media.sync { (events.restarts, events.failures) }
         #expect(snapshot.0 == 0)
         #expect(snapshot.1 == [-12345])
+    }
+
+    /// デコードしたコマの形式に、圧縮側の形式の拡張 (縦横比・色) が残っている
+    @Test func decodedFramesKeepFormatExtensions() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let format = DecodedFormat()
+        // 形式の拡張のキー (kCMFormatDescriptionExtension と kCVImageBuffer は同じ文字列)
+        let keys = [
+            "CVPixelAspectRatio", "CVImageBufferColorPrimaries", "CVImageBufferTransferFunction",
+            "CVImageBufferYCbCrMatrix", "FullRangeVideo", "CVCleanAperture",
+        ]
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { frame in
+                format.frames += 1
+                guard let source = format.source, let decoded = CMSampleBufferGetFormatDescription(frame) else { return }
+                for key in keys {
+                    guard let expected = CMFormatDescriptionGetExtension(source, extensionKey: key as CFString) else { continue }
+                    let actual = CMFormatDescriptionGetExtension(decoded, extensionKey: key as CFString)
+                    if actual == nil {
+                        format.missing.append(key)
+                    } else if !CFEqual(expected, actual) {
+                        format.mismatched.append(key)
+                    }
+                }
+            },
+            onFailure: { format.failures.append($0) }
+        )
+        let keyframe = try #require(samples.first { $0.isKeyframe })
+        MediaQueue.media.async {
+            renderer.handle(.initialization([video]))
+            guard let source = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: source) else { return }
+            // 元の形式にある拡張だけを比べる
+            format.source = source
+            format.expected = keys.filter { CMFormatDescriptionGetExtension(source, extensionKey: $0 as CFString) != nil }
+            decoder.decode(buffer, display: true)
+        }
+
+        await waitUntil { MediaQueue.media.sync { format.frames >= 1 } }
+        await settle()
+        let snapshot = MediaQueue.media.sync {
+            (format.expected, format.missing, format.mismatched, format.failures)
+        }
+        // fixture (1440x1080・bt709) の縦横比と色は圧縮側の形式にある
+        #expect(snapshot.0.contains("CVPixelAspectRatio"))
+        #expect(snapshot.0.contains("CVImageBufferColorPrimaries"))
+        #expect(snapshot.1.isEmpty)
+        #expect(snapshot.2.isEmpty)
+        #expect(snapshot.3.isEmpty)
     }
 
     /// invalid session を投げ直すのはキーフレームの同期の戻り値のときだけ

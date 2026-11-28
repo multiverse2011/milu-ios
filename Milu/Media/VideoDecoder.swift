@@ -105,6 +105,8 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         let epoch = epoch
         let onFrame = onFrame
         let onFailure = onFailure
+        // 出力の形式に写す元
+        let sourceFormat = sampleFormat
         return VTDecompressionSessionDecodeFrame(
             session,
             sampleBuffer: sample,
@@ -129,7 +131,7 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
                 return
             }
             // 落としたコマ (kVTDecodeInfo_FrameDropped) は image が無い
-            guard display, let image, let made = Self.frame(image, pts: pts, duration: duration) else { return }
+            guard display, let image, let made = Self.frame(image, sourceFormat: sourceFormat, pts: pts, duration: duration) else { return }
             // ここで作ったコマを media の列へ 1 度だけ渡す (ほかからは触らない)
             nonisolated(unsafe) let frame = made
             MediaQueue.media.async { [weak self] in
@@ -176,11 +178,13 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         epoch += 1
     }
 
-    private static func frame(_ image: CVImageBuffer, pts: CMTime, duration: CMTime) -> CMSampleBuffer? {
-        var format: CMVideoFormatDescription?
+    private static func frame(_ image: CVImageBuffer, sourceFormat: CMFormatDescription, pts: CMTime, duration: CMTime) -> CMSampleBuffer? {
+        copyFormatExtensions(from: sourceFormat, to: image)
+        var base: CMVideoFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &format
-        ) == noErr, let format else { return nil }
+            allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &base
+        ) == noErr, let base else { return nil }
+        let format = format(base, adding: sourceFormat)
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
         var buffer: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(
@@ -191,5 +195,57 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
             sampleBufferOut: &buffer
         ) == noErr else { return nil }
         return buffer
+    }
+
+    /// 画像の attachment からは写らない拡張 (FullRangeVideo など) を、圧縮側の形式から足す
+    private static func format(_ base: CMVideoFormatDescription, adding source: CMFormatDescription) -> CMVideoFormatDescription {
+        let keys: [CFString] = [
+            kCMFormatDescriptionExtension_PixelAspectRatio,
+            kCMFormatDescriptionExtension_CleanAperture,
+            kCMFormatDescriptionExtension_ColorPrimaries,
+            kCMFormatDescriptionExtension_TransferFunction,
+            kCMFormatDescriptionExtension_YCbCrMatrix,
+            kCMFormatDescriptionExtension_FullRangeVideo,
+        ]
+        var extensions = CMFormatDescriptionGetExtensions(base) as? [CFString: Any] ?? [:]
+        var added = false
+        for key in keys where extensions[key] == nil {
+            if let value = CMFormatDescriptionGetExtension(source, extensionKey: key) {
+                extensions[key] = value
+                added = true
+            }
+        }
+        guard added else { return base }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(base)
+        var made: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            codecType: CMFormatDescriptionGetMediaSubType(base),
+            width: dimensions.width,
+            height: dimensions.height,
+            extensions: extensions as CFDictionary,
+            formatDescriptionOut: &made
+        ) == noErr, let made else { return base }
+        return made
+    }
+
+    /// 圧縮側の形式にある縦横比・色の拡張を、出力の画像に無ければ写す。
+    /// 写さないと、デコード後のコマの形式から縦横比 (pasp) や色が落ちる
+    private static func copyFormatExtensions(from source: CMFormatDescription, to image: CVImageBuffer) {
+        // キーは CMFormatDescription と CVImageBuffer で同じ文字列
+        let keys: [(CFString, CFString)] = [
+            (kCMFormatDescriptionExtension_PixelAspectRatio, kCVImageBufferPixelAspectRatioKey),
+            (kCMFormatDescriptionExtension_CleanAperture, kCVImageBufferCleanApertureKey),
+            (kCMFormatDescriptionExtension_ColorPrimaries, kCVImageBufferColorPrimariesKey),
+            (kCMFormatDescriptionExtension_TransferFunction, kCVImageBufferTransferFunctionKey),
+            (kCMFormatDescriptionExtension_YCbCrMatrix, kCVImageBufferYCbCrMatrixKey),
+            // CVImageBuffer に FullRangeVideo のキーは無いので、CM のキーをそのまま使う
+            (kCMFormatDescriptionExtension_FullRangeVideo, kCMFormatDescriptionExtension_FullRangeVideo),
+        ]
+        for (extensionKey, attachmentKey) in keys {
+            guard CVBufferCopyAttachment(image, attachmentKey, nil) == nil,
+                  let value = CMFormatDescriptionGetExtension(source, extensionKey: extensionKey) else { continue }
+            CVBufferSetAttachment(image, attachmentKey, value, .shouldPropagate)
+        }
     }
 }
