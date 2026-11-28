@@ -21,10 +21,8 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     private var format: CMFormatDescription?
     /// flush・session の作り直しごとに進める。その前に頼んだコマが後から届いたら捨てる
     private var epoch = 0
-    /// コマが届かないまま invalid でやり直した回数。コマが 1 つ届いたら数え直す
-    private var invalidRestarts = 0
-    /// これだけ続けて invalid なら、作り直しても直らないと見て失敗として報告する
-    private static let maxInvalidRestarts = 3
+    /// invalid session の連続。デコードが 1 つ通るか開き直すと数え直す
+    private var invalidSessions = InvalidSessionCounter()
 
     init(
         onFrame: @escaping @Sendable (sending CMSampleBuffer) -> Void,
@@ -54,6 +52,36 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         return canRetry && isSync ? .retry : .restartAtKeyframe
     }
 
+    /// invalid session の連続を数える (純粋)。デコードが 1 つ通れば途切れたと見る
+    nonisolated struct InvalidSessionCounter: Sendable {
+        /// これだけ続けて invalid なら、作り直しても直らないと見て諦める
+        static let limit = 3
+        private(set) var count = 0
+        private(set) var gaveUp = false
+
+        /// invalid でやり直す。失敗として報告すべきなら true
+        mutating func failed() -> Bool {
+            guard !gaveUp else { return false }
+            count += 1
+            guard count < Self.limit else {
+                gaveUp = true
+                return true
+            }
+            return false
+        }
+
+        /// デコードが通った (表示しないコマでも)
+        mutating func succeeded() {
+            count = 0
+        }
+
+        /// 開き直し。諦めた印も消す
+        mutating func reset() {
+            count = 0
+            gaveUp = false
+        }
+    }
+
     deinit {
         if let session { VTDecompressionSessionInvalidate(session) }
     }
@@ -61,6 +89,8 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     /// 圧縮したコマを 1 つデコードに回す。`display` が false なら、デコードだけして映さない (参照に使うコマ)。
     /// session が無いときのキーフレームでないコマは断って次のキーフレームを待ち、invalid session は作り直して続ける
     func decode(_ sample: CMSampleBuffer, display: Bool) {
+        // 作り直しても直らなかった。開き直すまで何もしない
+        guard !invalidSessions.gaveUp else { return }
         guard let sampleFormat = CMSampleBufferGetFormatDescription(sample) else { return }
         let isSync = Self.isSync(sample)
         if let session, let format, !CMFormatDescriptionEqual(format, otherFormatDescription: sampleFormat),
@@ -95,20 +125,24 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    /// invalid で作り直す。コマが届かないまま続くなら、失敗として報告する (上位が形式を下げられるように)
+    /// invalid で作り直す。作り直しても直らないまま続くなら、失敗として 1 度だけ報告する
+    /// (上位が形式を下げられるように)。以後は開き直すまで何もしない
     private func restartFromInvalidSession() {
-        invalidRestarts += 1
-        guard invalidRestarts < Self.maxInvalidRestarts else {
+        if invalidSessions.failed() {
             onFailure(kVTInvalidSessionErr)
             return
         }
+        guard !invalidSessions.gaveUp else { return }
         onRestart()
     }
 
     /// 頼んだコマを捨てる。以後に届く前のコマは渡さない。
-    /// 古いコールバックは epoch で捨てるので、ここで非同期のデコードを待たない (待つと `media` の列が止まる)
-    func flush() {
+    /// 古いコールバックは epoch で捨てるので、ここで非同期のデコードを待たない (待つと `media` の列が止まる)。
+    /// `resetInvalidSessions` は開き直しのとき true。invalid からの飛び直しでも flush するので、
+    /// そこでは false にして連続の数を消さない
+    func flush(resetInvalidSessions: Bool = true) {
         epoch += 1
+        if resetInvalidSessions { invalidSessions.reset() }
     }
 
     private func decodeFrame(_ sample: CMSampleBuffer, format sampleFormat: CMFormatDescription, display: Bool) -> OSStatus {
@@ -145,13 +179,25 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
                 }
                 return
             }
+            // デコードできた (表示しないコマでも) ので、invalid の連続は途切れた
+            MediaQueue.media.async { [weak self] in
+                guard let self, self.epoch == epoch else { return }
+                self.invalidSessions.succeeded()
+            }
             // 落としたコマ (kVTDecodeInfo_FrameDropped) は image が無い
-            guard display, let image, let made = Self.frame(image, sourceFormat: sourceFormat, pts: pts, duration: duration) else { return }
+            guard display, let image else { return }
+            guard let made = Self.frame(image, sourceFormat: sourceFormat, pts: pts, duration: duration) else {
+                // デコードはできたがコマを組み立てられない。意味の近いエラーとして報告する
+                MediaQueue.media.async { [weak self] in
+                    guard let self, self.epoch == epoch else { return }
+                    onFailure(kVTVideoDecoderMalfunctionErr)
+                }
+                return
+            }
             // ここで作ったコマを media の列へ 1 度だけ渡す (ほかからは触らない)
             nonisolated(unsafe) let frame = made
             MediaQueue.media.async { [weak self] in
                 guard let self, self.epoch == epoch else { return }
-                self.invalidRestarts = 0
                 onFrame(frame)
             }
         }

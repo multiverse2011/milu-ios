@@ -511,7 +511,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
 
     /// デコードを捨て、`now` 以降の最初のキーフレームから始め直す。列に無ければ、次に届くキーフレームから
     private func restartDecodeAtKeyframe(after now: Double) {
-        decoder?.flush()
+        // invalid からの飛び直しでもここを通るので、連続の数え直しはしない (開き直しは flushVideo)
+        decoder?.flush(resetInvalidSessions: false)
         videoReceiver?.flush()
         decodeLag.reset()
         while let first = decodeQueue.first,

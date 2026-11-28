@@ -346,6 +346,139 @@ private nonisolated final class DecodedFormat: @unchecked Sendable {
         #expect(snapshot.2 == 0)
     }
 
+    /// flush (開き直し) で invalid の連続は途切れる
+    @Test func invalidSessionsResetOnFlush() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let events = DecoderEvents()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { _ in
+                events.sessions += 1
+                return (nil, kVTInvalidSessionErr)
+            }
+        )
+        let keyframe = try #require(samples.first { $0.isKeyframe })
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            // invalid → 開き直し を繰り返す。開き直すたびに数え直すので、3 回目でも失敗にしない
+            for _ in 0..<3 {
+                decoder.decode(buffer, display: true)
+                decoder.flush()
+            }
+        }
+        let snapshot = MediaQueue.media.sync { (events.restarts, events.failures) }
+        #expect(snapshot.0 == 3)
+        #expect(snapshot.1.isEmpty)
+    }
+
+    /// 諦めた後は、開き直すまで作り直しも報告もしない
+    @Test func gaveUpStopsRetryingUntilFlush() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let events = DecoderEvents()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { _ in
+                events.sessions += 1
+                return (nil, kVTInvalidSessionErr)
+            }
+        )
+        let keyframe = try #require(samples.first { $0.isKeyframe })
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            for _ in 0..<3 {
+                decoder.decode(buffer, display: true)
+            }
+        }
+        let gaveUp = MediaQueue.media.sync { (events.sessions, events.restarts, events.failures) }
+        #expect(gaveUp.2 == [kVTInvalidSessionErr])
+        #expect(gaveUp.1 == 2)
+
+        // 諦めた後のキーフレームでは、作り直しも報告もしない
+        MediaQueue.media.sync {
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            decoder.decode(buffer, display: true)
+            decoder.decode(buffer, display: true)
+        }
+        let stopped = MediaQueue.media.sync { (events.sessions, events.restarts, events.failures) }
+        #expect(stopped.0 == gaveUp.0)
+        #expect(stopped.1 == gaveUp.1)
+        #expect(stopped.2 == gaveUp.2)
+
+        // 開き直すと印が消え、次のキーフレームでまた作り直す (今回はまだ失敗にしない)
+        MediaQueue.media.sync {
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            decoder.flush()
+            decoder.decode(buffer, display: true)
+        }
+        let afterFlush = MediaQueue.media.sync { (events.sessions, events.restarts, events.failures) }
+        #expect(afterFlush.0 > stopped.0)
+        #expect(afterFlush.1 == 3)
+        #expect(afterFlush.2 == gaveUp.2)
+    }
+
+    /// invalid の連続は開き直しでも数え直す
+    @Test func invalidCounterResetsOnFlush() {
+        var counter = VideoDecoder.InvalidSessionCounter()
+        var reported = counter.failed()
+        #expect(!reported)
+        reported = counter.failed()
+        #expect(!reported)
+        counter.reset()
+        reported = counter.failed()
+        #expect(!reported)
+        counter.reset()
+        reported = counter.failed()
+        #expect(!reported)
+        #expect(!counter.gaveUp)
+    }
+
+    /// 表示しないコマでも、デコードが通れば数え直す
+    @Test func invalidCounterResetsAfterSuccessfulDecode() {
+        var counter = VideoDecoder.InvalidSessionCounter()
+        var reported = counter.failed()
+        #expect(!reported)
+        reported = counter.failed()
+        #expect(!reported)
+        counter.succeeded()
+        reported = counter.failed()
+        #expect(!reported)
+        reported = counter.failed()
+        #expect(!reported)
+        #expect(!counter.gaveUp)
+    }
+
+    /// 3 回目で報告して諦め、以後は報告しない。開き直しで戻る
+    @Test func invalidCounterReportsOnceThenGivesUp() {
+        var counter = VideoDecoder.InvalidSessionCounter()
+        var reported = counter.failed()
+        #expect(!reported)
+        reported = counter.failed()
+        #expect(!reported)
+        reported = counter.failed()
+        #expect(reported)
+        #expect(counter.gaveUp)
+        reported = counter.failed()
+        #expect(!reported)
+        counter.reset()
+        reported = counter.failed()
+        #expect(!reported)
+        #expect(!counter.gaveUp)
+    }
+
     /// invalid session を投げ直すのはキーフレームの同期の戻り値のときだけ
     @Test func invalidSessionIsRetriedOnlyForAKeyframe() {
         #expect(VideoDecoder.errorAction(status: kVTInvalidSessionErr, isSync: true, canRetry: true) == .retry)
