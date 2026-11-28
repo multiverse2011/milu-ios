@@ -24,6 +24,15 @@ private final class MediaRendererBundleToken {}
         return (tracks, samples)
     }
 
+    private func seconds(_ sample: FMP4Sample, _ track: FMP4Track) -> Double {
+        Double(sample.pts) / Double(track.timescale)
+    }
+
+    private func seconds(_ sample: FMP4Sample, _ tracks: [FMP4Track]) -> Double {
+        guard let track = tracks.first(where: { $0.id == sample.trackID }) else { return 0 }
+        return seconds(sample, track)
+    }
+
     /// 裏に回って映像の層を止めていても (`setVideoEnabled(false)`)、音だけで再生が始まり位置が進む
     // GitHub ホストランナーのシミュレータでは、音声だけで再生位置が進むことを確認できない。
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MILU_SKIP_AUDIO_ONLY_RENDERER_TEST"] != "1"))
@@ -196,5 +205,277 @@ private final class MediaRendererBundleToken {}
         }
         let epoch3 = try #require(box.states.last { $0.videoEpoch == 3 })
         #expect(!epoch3.videoGap)
+    }
+
+    /// 再生が始まる前は、始める位置の 0.5 秒先までだけデコードに回し、残りはデコードしない
+    @Test func pumpStopsHalfSecondAheadBeforePlayback() async throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let videoSamples = samples.filter { $0.trackID == video.id }
+        let first = try #require(videoSamples.first)
+        let start = seconds(first, video)
+        // 再生が始まらない (1 秒に満たない) 長さだけ渡す
+        let feed = videoSamples.prefix { seconds($0, video) < start + 0.8 }
+        let lastFed = seconds(try #require(feed.last), video)
+
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.handle(.samples(Array(feed)))
+        }
+
+        #expect(MediaRenderer.decodeAhead == 0.5)
+        let (clock, decoded) = MediaQueue.media.sync { (renderer.clockSeconds, renderer.lastDecodeSeconds) }
+        let last = try #require(decoded)
+        #expect(abs(clock - start) < 0.001)
+        #expect(last <= start + MediaRenderer.decodeAhead + 0.001)
+        // 0.5 秒の手前のコマまでは実際に回している (止まっているだけではない)
+        #expect(last >= start + MediaRenderer.decodeAhead - 0.05)
+        #expect(last < lastFed - 0.1)
+    }
+
+    /// 再生中は時計の 0.5 秒先までだけデコードし、先読みした残りは時計が進むまで回さない
+    @Test func pumpKeepsHalfSecondAheadWhilePlaying() async throws {
+        @MainActor final class Box {
+            var latest = RendererState()
+        }
+        let data = try fixture("live-h264")
+        let events = FMP4Demuxer().feed(data)
+        let (tracks, samples) = try parse(data)
+        let video = try #require(tracks.first { $0.kind == .video })
+        let videoSamples = samples.filter { $0.trackID == video.id }
+        let first = try #require(videoSamples.first)
+        let start = seconds(first, video)
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.latest = state }
+        }
+        defer { renderer.stop() }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.async {
+            for event in events { renderer.handle(event) }
+        }
+
+        await waitUntil { box.latest.isPlaying }
+        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds > start + 0.3 } }
+        for _ in 0..<5 {
+            let (clock, decoded) = MediaQueue.media.sync { (renderer.clockSeconds, renderer.lastDecodeSeconds) }
+            let last = try #require(decoded)
+            // 時計の 0.5 秒先を超えない
+            #expect(last <= clock + MediaRenderer.decodeAhead + 0.02)
+            // 時計の先までは回している (3 秒ぶんを丸ごとデコードしていない)
+            #expect(last > clock)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// 時計より大きく遅れたら、遅れたコマは映さず、次のキーフレームから映し直す
+    @Test func sustainedLagSkipsToKeyframeAndResumes() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let videoSamples = samples.filter { $0.trackID == video.id }
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        // 2 秒まで送って再生を始める (キーフレームは 0.52 秒ごと)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(samples.filter { seconds($0, tracks) < 2.0 }))
+        }
+        await waitUntil {
+            MediaQueue.media.sync { renderer.clockSeconds >= 1.05 && renderer.lastPresentedSeconds != nil }
+        }
+        // GOP を送る前に映していた位置。遅れたコマはここから後ろへ戻さない
+        let before = try #require(MediaQueue.media.sync { renderer.lastPresentedSeconds })
+
+        // 時計より 0.5 秒以上前の GOP を 100ms ごとに送る。時計は 1 倍のまま進むので、
+        // 届くコマはすべて遅れ、遅れが 1 秒続けば次のキーフレームへ飛ぶ。
+        // 一括で送るとデコーダが速い環境で 1 秒の間にコマが届かず、飛ばなくなる
+        let gop = videoSamples.prefix { seconds($0, video) < 0.5 }
+        #expect(gop.count >= 20)
+        for _ in 0..<20 {
+            if MediaQueue.media.sync(execute: { renderer.decodeLagSkips >= 1 }) { break }
+            MediaQueue.media.async { renderer.handle(.samples(Array(gop))) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        // 送り終えた後に飛ぶこともある (デコーダが遅い環境)。期限はここで待つ
+        await waitUntil { MediaQueue.media.sync { renderer.decodeLagSkips >= 1 } }
+
+        #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } >= before)
+        let skip = try #require(MediaQueue.media.sync { renderer.lastSkipSeconds })
+        #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } < skip)
+
+        // 飛んだあとの時計より先のキーフレームから続きを送ると、そこから映し直す
+        let shift = Int(MediaQueue.media.sync { renderer.clockSeconds } / 3.0 + 1) * 3
+        let resume = try samples.map { sample in
+            let track = try #require(tracks.first { $0.id == sample.trackID })
+            let offset = Int64(Double(shift) * Double(track.timescale))
+            return FMP4Sample(
+                trackID: sample.trackID, kind: sample.kind,
+                dts: sample.dts + offset, pts: sample.pts + offset,
+                duration: sample.duration, isKeyframe: sample.isKeyframe, data: sample.data
+            )
+        }
+        MediaQueue.media.async { renderer.handle(.samples(resume)) }
+
+        await waitUntil { MediaQueue.media.sync { (renderer.lastPresentedSeconds ?? 0) > skip } }
+        #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } > skip)
+        #expect(MediaQueue.media.sync { renderer.maxPresentedLag } <= DecodeLag.tolerance + 0.001)
+        // 失敗の状態が届くのを待ってから見る
+        await waitUntil { box.states.contains { $0.position >= skip } }
+        #expect(!box.states.contains { $0.videoFailed })
+    }
+
+    /// 飛び直しの先頭として捨てるコマ: キーフレームでないか、時計より前のもの
+    @Test func restartDropsNonSyncOrPastFrames() {
+        // キーフレームでないコマは、時計より先でも捨てる (参照の無い差分からデコードを始めない)
+        #expect(MediaRenderer.dropsAtRestart(isSync: false, seconds: 10.1, now: 10))
+        // キーフレームは時計より先なら残す
+        #expect(!MediaRenderer.dropsAtRestart(isSync: true, seconds: 10.1, now: 10))
+        // 時計より前のコマはキーフレームでも捨てる
+        #expect(MediaRenderer.dropsAtRestart(isSync: true, seconds: 9.9, now: 10))
+        #expect(MediaRenderer.dropsAtRestart(isSync: false, seconds: 9.9, now: 10))
+    }
+
+    /// 開き直すと前のコマを捨て、新しい位置から映し始める
+    @Test func resetFlushesAndStartsPresentingFromNewPosition() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let data = try fixture("live-h264")
+        let events = FMP4Demuxer().feed(data)
+        let from = 1.5
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.async {
+            for event in events { renderer.handle(event) }
+        }
+        await waitUntil { box.states.last?.isPlaying == true }
+
+        renderer.reset(live: false, from: from, ruler: true, generation: 2)
+        MediaQueue.media.sync {
+            // 開き直した直後は、最後に映したコマ・デコードした標本が空に戻る
+            #expect(renderer.lastPresentedSeconds == nil)
+            #expect(renderer.lastDecodeSeconds == nil)
+        }
+        MediaQueue.media.async {
+            for event in events { renderer.handle(event) }
+        }
+        await waitUntil {
+            MediaQueue.media.sync { (renderer.lastPresentedSeconds ?? 0) >= from }
+                && box.states.contains { $0.generation == 2 && $0.isPlaying }
+        }
+        #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } >= from)
+        // videoGap は report が 1 度知らせて false に戻すので、最後の状態ではなくその世代の全状態で見る
+        #expect(!box.states.contains { $0.generation == 2 && $0.videoGap })
+        #expect(!box.states.contains { $0.generation == 2 && $0.videoFailed })
+    }
+
+    /// 裏表を切り替えても前のコマを捨て、控えたキーフレームから映し直す
+    @Test func videoEnabledToggleFlushesAndResumesFromPendingKeyframe() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        // 1.5 秒以降のキーフレーム。fixture の先頭コマだけ長さが変則 (0.038 秒) なので、
+        // その手前まで送れば startIfReady の 1 秒を 0.5 秒の余裕で満たす
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe && seconds($0, tracks) >= 1.5 })
+        let split = seconds(keyframe, tracks)
+        let before = samples.filter { seconds($0, tracks) < split - 0.001 }
+        let after = samples.filter { seconds($0, tracks) >= split - 0.001 }
+        // 裏へ回したあとに届く最初の映像がキーフレームであること
+        #expect(after.first { $0.kind == .video }?.isKeyframe == true)
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(before))
+        }
+        await waitUntil { box.states.last?.isPlaying == true }
+        // 映像を点けたまま時計がキーフレームを過ぎるのを待つ (裏の間の時計の進行に頼らない)
+        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds >= split + 0.05 } }
+
+        renderer.setVideoEnabled(false, epoch: 1)
+        MediaQueue.media.async { renderer.handle(.samples(after)) }
+        // 裏へ回した直後は、最後に映したコマが空に戻る
+        MediaQueue.media.sync { #expect(renderer.lastPresentedSeconds == nil) }
+
+        renderer.setVideoEnabled(true, epoch: 2)
+        await waitUntil {
+            box.states.contains { $0.videoEpoch == 2 }
+                && MediaQueue.media.sync { (renderer.lastPresentedSeconds ?? 0) >= split }
+        }
+        #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } >= split)
+        // videoGap は report が 1 度知らせて false に戻すので、最後の状態ではなくその世代の全状態で見る
+        #expect(!box.states.contains { $0.videoEpoch == 2 && $0.videoGap })
+        #expect(!box.states.contains { $0.videoEpoch == 2 && $0.videoFailed })
+        #expect(MediaQueue.media.sync { renderer.decodeLagSkips } == 0)
+    }
+
+    /// 途中から送った映像 (最初が非キーフレーム) はデコードに回さず、次のキーフレームからデコードする
+    @Test func nonSyncStartWaitsForNextKeyframe() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        // 0.1〜0.5 秒はキーフレームを含まない (fixture のキーフレームは 0.52 秒ごと)
+        let mid = samples.filter { seconds($0, tracks) > 0.1 && seconds($0, tracks) < 0.5 }
+        let first = try #require(mid.first { $0.kind == .video })
+        #expect(!first.isKeyframe)
+        let keyframe = try #require(samples.first { $0.kind == .video && $0.isKeyframe && seconds($0, video) > 0.5 })
+        let keyframeSeconds = seconds(keyframe, video)
+        let rest = samples.filter {
+            let seconds = seconds($0, tracks)
+            return seconds >= keyframeSeconds - 0.001 && seconds < 1.0
+        }
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(mid))
+        }
+        // 最初の非キーフレームだけをデコードに回し、そこから先はキーフレーム待ちで捨てる
+        let afterMid = try #require(MediaQueue.media.sync { renderer.lastDecodeSeconds })
+        #expect(abs(afterMid - seconds(first, video)) < 0.001)
+        #expect(afterMid < keyframeSeconds)
+
+        // キーフレームから送り直すと、そこからデコードに回る
+        MediaQueue.media.sync {
+            renderer.handle(.samples(rest))
+        }
+        await waitUntil { MediaQueue.media.sync { (renderer.lastDecodeSeconds ?? 0) >= keyframeSeconds } }
+        let decoded = try #require(MediaQueue.media.sync { renderer.lastDecodeSeconds })
+        #expect(decoded < 1.0)
+        await waitUntil { !box.states.isEmpty }
+        #expect(!box.states.contains { $0.videoFailed })
     }
 }
