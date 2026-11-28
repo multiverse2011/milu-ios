@@ -7,18 +7,47 @@ import VideoToolbox
 /// 表示の時刻に間に合ったかをこちらで見られる。
 /// `media` の列で呼ぶ。できたコマも `media` の列で `onFrame` に渡す。
 nonisolated final class VideoDecoder: @unchecked Sendable {
+    /// session を作る。テストでは差し替える
+    typealias SessionFactory = @Sendable (CMFormatDescription) -> (VTDecompressionSession?, OSStatus)
+
     /// デコードしたコマ (表示の時刻付き)
     private let onFrame: @Sendable (sending CMSampleBuffer) -> Void
     /// デコードの失敗 (コマ単位)
     private let onFailure: @Sendable (OSStatus) -> Void
+    /// session が使えなくなった。失敗ではないので、次のキーフレームからやり直してもらう
+    private let onRestart: @Sendable () -> Void
+    private let sessionFactory: SessionFactory
     private var session: VTDecompressionSession?
     private var format: CMFormatDescription?
-    /// flush ごとに進める。flush の前に頼んだコマが後から届いたら捨てる
+    /// flush・session の作り直しごとに進める。その前に頼んだコマが後から届いたら捨てる
     private var epoch = 0
 
-    init(onFrame: @escaping @Sendable (sending CMSampleBuffer) -> Void, onFailure: @escaping @Sendable (OSStatus) -> Void) {
+    init(
+        onFrame: @escaping @Sendable (sending CMSampleBuffer) -> Void,
+        onFailure: @escaping @Sendable (OSStatus) -> Void,
+        onRestart: @escaping @Sendable () -> Void = {},
+        sessionFactory: @escaping SessionFactory = { VideoDecoder.createSession($0) }
+    ) {
         self.onFrame = onFrame
         self.onFailure = onFailure
+        self.onRestart = onRestart
+        self.sessionFactory = sessionFactory
+    }
+
+    /// デコードのエラーをどう扱うか (純粋)
+    enum ErrorAction: Equatable, Sendable {
+        /// 作り直して同じコマを投げ直す (キーフレームだけ、同期の戻り値のときだけ)
+        case retry
+        /// 失敗として報告せず、次のキーフレームからやり直す
+        case restartAtKeyframe
+        /// 失敗として報告する
+        case report
+    }
+
+    /// invalid session は失敗ではない。参照の無いコマを投げ直しても駄目なので、キーフレームだけやり直す
+    static func errorAction(status: OSStatus, isSync: Bool, canRetry: Bool) -> ErrorAction {
+        guard status == kVTInvalidSessionErr else { return .report }
+        return canRetry && isSync ? .retry : .restartAtKeyframe
     }
 
     deinit {
@@ -28,13 +57,37 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     /// 圧縮したコマを 1 つデコードに回す。`display` が false なら、デコードだけして映さない (参照に使うコマ)
     func decode(_ sample: CMSampleBuffer, display: Bool) {
         guard let sampleFormat = CMSampleBufferGetFormatDescription(sample) else { return }
+        let isSync = Self.isSync(sample)
+        if let session, let format, !CMFormatDescriptionEqual(format, otherFormatDescription: sampleFormat),
+           !VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: sampleFormat) {
+            // 形式が変わった。捨てた session のコールバックは epoch で落とす
+            invalidate()
+        }
+        if session == nil, !isSync {
+            // 新しい session には参照が無い。キーフレームでないコマからデコードを始めない
+            onRestart()
+            return
+        }
+
         var status = decodeFrame(sample, format: sampleFormat, display: display)
-        if status == kVTInvalidSessionErr {
-            // 裏へ回ると session が使えなくなる。作り直してもう一度だけ
+        guard status != noErr else { return }
+        switch Self.errorAction(status: status, isSync: isSync, canRetry: true) {
+        case .retry:
             invalidate()
             status = decodeFrame(sample, format: sampleFormat, display: display)
+            if status == kVTInvalidSessionErr {
+                // 作り直しても駄目。失敗として報告せず、次のキーフレームからやり直す
+                invalidate()
+                onRestart()
+            } else if status != noErr {
+                onFailure(status)
+            }
+        case .restartAtKeyframe:
+            invalidate()
+            onRestart()
+        case .report:
+            onFailure(status)
         }
-        if status != noErr { onFailure(status) }
     }
 
     /// 頼んだコマを捨てる。以後に届く前のコマは渡さない
@@ -44,10 +97,6 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     }
 
     private func decodeFrame(_ sample: CMSampleBuffer, format sampleFormat: CMFormatDescription, display: Bool) -> OSStatus {
-        if let session, let format, !CMFormatDescriptionEqual(format, otherFormatDescription: sampleFormat),
-           !VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: sampleFormat) {
-            invalidate()
-        }
         if session == nil {
             let status = makeSession(sampleFormat)
             guard status == noErr else { return status }
@@ -63,9 +112,19 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
             infoFlagsOut: nil
         ) { [weak self] status, _, image, pts, duration in
             guard status == noErr else {
+                // invalid session は失敗ではない。作り直して、次のキーフレームからやり直す
+                let action = Self.errorAction(status: status, isSync: false, canRetry: false)
                 MediaQueue.media.async { [weak self] in
                     guard let self, self.epoch == epoch else { return }
-                    onFailure(status)
+                    switch action {
+                    case .restartAtKeyframe:
+                        self.invalidate()
+                        self.onRestart()
+                    case .report:
+                        onFailure(status)
+                    case .retry:
+                        break
+                    }
                 }
                 return
             }
@@ -81,6 +140,13 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     }
 
     private func makeSession(_ sampleFormat: CMFormatDescription) -> OSStatus {
+        let (created, status) = sessionFactory(sampleFormat)
+        session = created
+        format = created == nil ? nil : sampleFormat
+        return status
+    }
+
+    static func createSession(_ sampleFormat: CMFormatDescription) -> (VTDecompressionSession?, OSStatus) {
         let attributes: [CFString: Any] = [
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             kCVPixelBufferMetalCompatibilityKey: true,
@@ -94,15 +160,20 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
             outputCallback: nil,
             decompressionSessionOut: &created
         )
-        session = created
-        format = created == nil ? nil : sampleFormat
-        return status
+        return (created, status)
+    }
+
+    /// キーフレームか (`makeSampleBuffer` は非キーフレームに NotSync を付ける)
+    private static func isSync(_ sample: CMSampleBuffer) -> Bool {
+        (CMGetAttachment(sample, key: kCMSampleAttachmentKey_NotSync, attachmentModeOut: nil) as? Bool) != true
     }
 
     private func invalidate() {
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
+        // 捨てた session の未完了のコマが present に届かないようにする
+        epoch += 1
     }
 
     private static func frame(_ image: CVImageBuffer, pts: CMTime, duration: CMTime) -> CMSampleBuffer? {

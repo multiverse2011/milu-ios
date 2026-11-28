@@ -114,7 +114,11 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         synchronizer.setRate(0, time: .zero)
         decoder = VideoDecoder(
             onFrame: { [weak self] in self?.present($0) },
-            onFailure: { [weak self] in self?.decodeFailed($0) }
+            onFailure: { [weak self] in self?.decodeFailed($0) },
+            onRestart: { [weak self] in
+                guard let self else { return }
+                self.restartDecodeAtKeyframe(after: self.clockSeconds)
+            }
         )
     }
 

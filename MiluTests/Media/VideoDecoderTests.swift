@@ -1,12 +1,21 @@
 import AVFoundation
 import CoreMedia
 import Testing
+import VideoToolbox
 @testable import Milu
 
 /// `media` の列の上だけで触る観察用の箱 (VideoDecoder のコールバックもこの列で来る)
 private nonisolated final class DecodedFrames: @unchecked Sendable {
     var frames: [(pts: Double, duration: Double, hasImage: Bool)] = []
     var failures: [OSStatus] = []
+}
+
+/// session の差し替えと呼び出しの記録 (`media` の列の上だけで触る)
+private nonisolated final class DecoderEvents: @unchecked Sendable {
+    var sessions = 0
+    var restarts = 0
+    var failures: [OSStatus] = []
+    var frames = 0
 }
 
 @Suite @MainActor struct VideoDecoderTests {
@@ -144,5 +153,109 @@ private nonisolated final class DecodedFrames: @unchecked Sendable {
         #expect(frames.allSatisfy { $0.pts >= seconds(resume, video) - 0.001 })
         #expect(frames.contains { abs($0.pts - seconds(resume, video)) < 0.001 })
         #expect(MediaQueue.media.sync { decoded.failures.isEmpty })
+    }
+
+    /// invalid session は失敗として報告せず、キーフレームなら 1 度だけ作り直して投げ直す
+    @Test func invalidSessionRetriesAKeyframeThenRestarts() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let events = DecoderEvents()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { _ in
+                events.sessions += 1
+                return (nil, kVTInvalidSessionErr)
+            }
+        )
+        let keyframe = try #require(samples.first { $0.isKeyframe })
+        MediaQueue.media.async {
+            renderer.handle(.initialization([video]))
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            decoder.decode(buffer, display: true)
+        }
+
+        await waitUntil { MediaQueue.media.sync { events.restarts >= 1 } }
+        let snapshot = MediaQueue.media.sync {
+            (events.sessions, events.restarts, events.failures, events.frames)
+        }
+        // 作り直して 1 度だけ投げ直し、それでも駄目なら次のキーフレームを待つ
+        #expect(snapshot.0 == 2)
+        #expect(snapshot.1 == 1)
+        #expect(snapshot.2.isEmpty)
+        #expect(snapshot.3 == 0)
+    }
+
+    /// session が無いときの非キーフレームは、デコードせず次のキーフレームを待つ
+    @Test func nonKeyframeWaitsForNextKeyframe() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let events = DecoderEvents()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { _ in
+                events.sessions += 1
+                return (nil, noErr)
+            }
+        )
+        let nonSync = try #require(samples.first { !$0.isKeyframe })
+        MediaQueue.media.async {
+            renderer.handle(.initialization([video]))
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(nonSync, format: format) else { return }
+            decoder.decode(buffer, display: true)
+        }
+
+        await waitUntil { MediaQueue.media.sync { events.restarts >= 1 } }
+        let snapshot = MediaQueue.media.sync {
+            (events.sessions, events.restarts, events.failures, events.frames)
+        }
+        // session も作らず、失敗としても報告しない
+        #expect(snapshot.0 == 0)
+        #expect(snapshot.1 == 1)
+        #expect(snapshot.2.isEmpty)
+        #expect(snapshot.3 == 0)
+    }
+
+    /// ほかのデコード失敗は今までどおり報告する
+    @Test func otherDecodeErrorsAreReported() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let events = DecoderEvents()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { _ in (nil, -12345) }
+        )
+        let keyframe = try #require(samples.first { $0.isKeyframe })
+        MediaQueue.media.async {
+            renderer.handle(.initialization([video]))
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            decoder.decode(buffer, display: true)
+        }
+
+        await waitUntil { MediaQueue.media.sync { !events.failures.isEmpty } }
+        let snapshot = MediaQueue.media.sync { (events.restarts, events.failures) }
+        #expect(snapshot.0 == 0)
+        #expect(snapshot.1 == [-12345])
+    }
+
+    /// invalid session を投げ直すのはキーフレームの同期の戻り値のときだけ
+    @Test func invalidSessionIsRetriedOnlyForAKeyframe() {
+        #expect(VideoDecoder.errorAction(status: kVTInvalidSessionErr, isSync: true, canRetry: true) == .retry)
+        #expect(VideoDecoder.errorAction(status: kVTInvalidSessionErr, isSync: false, canRetry: true) == .restartAtKeyframe)
+        // 非同期のコールバックでは投げ直せない
+        #expect(VideoDecoder.errorAction(status: kVTInvalidSessionErr, isSync: true, canRetry: false) == .restartAtKeyframe)
+        // ほかのエラーは失敗として報告する
+        #expect(VideoDecoder.errorAction(status: -12345, isSync: true, canRetry: true) == .report)
     }
 }
