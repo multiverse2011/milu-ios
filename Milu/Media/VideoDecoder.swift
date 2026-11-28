@@ -95,8 +95,9 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         let isSync = Self.isSync(sample)
         if let session, let format, !CMFormatDescriptionEqual(format, otherFormatDescription: sampleFormat),
            !VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: sampleFormat) {
-            // 形式が変わった。捨てた session のコールバックは epoch で落とす
+            // 形式が変わった。新しい session でやり直すので、前の形式の invalid の連続は持ち越さない
             invalidate()
+            invalidSessions.reset()
         }
         if session == nil, !isSync {
             // 新しい session には参照が無い。キーフレームでないコマからデコードを始めない

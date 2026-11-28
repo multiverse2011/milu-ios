@@ -18,6 +18,12 @@ private nonisolated final class DecoderEvents: @unchecked Sendable {
     var frames = 0
 }
 
+/// 形式の切り替えを指示する箱 (`media` の列の上だけで触る)
+private nonisolated final class FormatSwitch: @unchecked Sendable {
+    var formatA: CMFormatDescription?
+    var failA = true
+}
+
 /// デコードしたコマの形式に、圧縮側の形式の拡張が残っているか (`media` の列の上だけで触る)
 private nonisolated final class DecodedFormat: @unchecked Sendable {
     var source: CMFormatDescription?
@@ -29,10 +35,10 @@ private nonisolated final class DecodedFormat: @unchecked Sendable {
 }
 
 @Suite @MainActor struct VideoDecoderTests {
-    private func videoTrackAndSamples() throws -> (FMP4Track, [FMP4Sample]) {
+    private func videoTrackAndSamples(_ name: String = "live-h264") throws -> (FMP4Track, [FMP4Sample]) {
         var tracks: [FMP4Track] = []
         var samples: [FMP4Sample] = []
-        for event in FMP4Demuxer().feed(try streamFixture("live-h264")) {
+        for event in FMP4Demuxer().feed(try streamFixture(name)) {
             switch event {
             case .initialization(let value): tracks = value
             case .samples(let value): samples.append(contentsOf: value)
@@ -372,6 +378,54 @@ private nonisolated final class DecodedFormat: @unchecked Sendable {
                 decoder.flush()
             }
         }
+        let snapshot = MediaQueue.media.sync { (events.restarts, events.failures) }
+        #expect(snapshot.0 == 3)
+        #expect(snapshot.1.isEmpty)
+    }
+
+    /// 形式が変わったら invalid の連続は持ち越さない (前の形式で 2 回 → 新しい形式で 1 回でも失敗にしない)
+    @Test func formatChangeResetsInvalidSessions() async throws {
+        let (videoA, samplesA) = try videoTrackAndSamples("live-h264")
+        let (videoB, samplesB) = try videoTrackAndSamples("live-hevc")
+        let events = DecoderEvents()
+        let switchover = FormatSwitch()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { format in
+                events.sessions += 1
+                if let formatA = switchover.formatA,
+                   CMFormatDescriptionEqual(format, otherFormatDescription: formatA),
+                   !switchover.failA {
+                    return VideoDecoder.createSession(format)
+                }
+                return (nil, kVTInvalidSessionErr)
+            }
+        )
+        let keyA = try #require(samplesA.first { $0.isKeyframe })
+        let keyB = try #require(samplesB.first { $0.isKeyframe })
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([videoA]))
+            guard let formatA = renderer.makeFormatDescription(videoA),
+                  let bufferA = renderer.makeSampleBuffer(keyA, format: formatA) else { return }
+            renderer.handle(.initialization([videoB]))
+            guard let formatB = renderer.makeFormatDescription(videoB),
+                  let bufferB = renderer.makeSampleBuffer(keyB, format: formatB) else { return }
+            switchover.formatA = formatA
+
+            // 前の形式で 2 回 invalid
+            decoder.decode(bufferA, display: true)
+            decoder.decode(bufferA, display: true)
+            // 実 session を作る (出力のコールバックはこのブロックの後に届く)
+            switchover.failA = false
+            decoder.decode(bufferA, display: true)
+            // 形式が変わる。前の形式の連続を持ち越すと、この 1 回で 3 回目になって失敗する
+            decoder.decode(bufferB, display: true)
+        }
+        await settle()
         let snapshot = MediaQueue.media.sync { (events.restarts, events.failures) }
         #expect(snapshot.0 == 3)
         #expect(snapshot.1.isEmpty)
