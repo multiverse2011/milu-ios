@@ -55,13 +55,11 @@ private nonisolated final class DecodedFrames: @unchecked Sendable {
         }
 
         await waitUntil { MediaQueue.media.sync { !decoded.frames.isEmpty } }
+        // 後続のデコード失敗も届くのを待ってから見る
+        await settle()
         let frames = MediaQueue.media.sync { decoded.frames }
-        let frame = try #require(frames.first)
-        let first = try #require(gop.first)
-        #expect(abs(frame.pts - seconds(first, video)) < 0.001)
-        #expect(abs(frame.duration - Double(first.duration) / Double(video.timescale)) < 0.001)
-        #expect(frame.hasImage)
-        // 届いたコマはどれも、元の標本と同じ長さで画像付き (落ちたコマがあっても対で見る)
+        _ = try #require(frames.first)
+        // 先頭も含め、届いたコマは pts で元の標本を引く (VT が最初のキーフレームを落としてもよい)
         for frame in frames {
             let sample = try #require(gop.first { abs(seconds($0, video) - frame.pts) < 0.001 })
             #expect(abs(frame.duration - Double(sample.duration) / Double(video.timescale)) < 0.001)

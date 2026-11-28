@@ -292,7 +292,9 @@ private final class MediaRendererBundleToken {}
             renderer.handle(.initialization(tracks))
             renderer.handle(.samples(samples.filter { seconds($0, tracks) < 2.0 }))
         }
-        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds >= 1.05 } }
+        await waitUntil {
+            MediaQueue.media.sync { renderer.clockSeconds >= 1.05 && renderer.lastPresentedSeconds != nil }
+        }
         // GOP を送る前に映していた位置。遅れたコマはここから後ろへ戻さない
         let before = try #require(MediaQueue.media.sync { renderer.lastPresentedSeconds })
 
@@ -306,6 +308,8 @@ private final class MediaRendererBundleToken {}
             MediaQueue.media.async { renderer.handle(.samples(Array(gop))) }
             try await Task.sleep(for: .milliseconds(100))
         }
+        // 送り終えた後に飛ぶこともある (デコーダが遅い環境)。期限はここで待つ
+        await waitUntil { MediaQueue.media.sync { renderer.decodeLagSkips >= 1 } }
 
         #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } >= before)
         let skip = try #require(MediaQueue.media.sync { renderer.lastSkipSeconds })
