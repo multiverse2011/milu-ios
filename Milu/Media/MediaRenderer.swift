@@ -84,7 +84,21 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private var decoder: VideoDecoder?
     private var decodeLag = DecodeLag()
     private var pumpTimer: DispatchSourceTimer?
-    private static let decodeAhead = 0.5
+    static let decodeAhead = 0.5
+
+    // テストからの観察口。`media` の列で読む。挙動には関わらない
+    /// デコードに回した最後の標本の時刻 (秒)
+    private(set) var lastDecodeSeconds: Double?
+    /// 表示の層へ渡した最後のコマの表示の時刻 (秒)
+    private(set) var lastPresentedSeconds: Double?
+    /// 映したコマのうち、時計より最も遅れていたものの遅れ (秒)
+    private(set) var maxPresentedLag = 0.0
+    /// 遅れで次のキーフレームへ飛んだ回数
+    private(set) var decodeLagSkips = 0
+    /// 最後に飛んだときの時計 (秒)
+    private(set) var lastSkipSeconds: Double?
+    /// いまの時計 (秒)。始まる前は始める位置
+    var clockSeconds: Double { started ? synchronizer.currentTime().seconds : (startAt ?? 0) }
 
     @MainActor
     init(displayLayer: AVSampleBufferDisplayLayer, onState: @escaping @Sendable (RendererState) -> Void) {
@@ -421,9 +435,11 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     /// 時計の `decodeAhead` 秒先までの映像をデコードに回す。始まる前は始める位置から数える
     private func pump() {
         guard videoEnabled, !stopped, let decoder else { return }
-        let limit = (started ? synchronizer.currentTime().seconds : (startAt ?? 0)) + Self.decodeAhead
+        let limit = clockSeconds + Self.decodeAhead
         while let next = decodeQueue.first, Self.decodeTime(next) <= limit {
             decodeQueue.removeFirst()
+            let time = Self.decodeTime(next)
+            lastDecodeSeconds = time
             decoder.decode(next, display: !Self.flag(next, kCMSampleAttachmentKey_DoNotDisplay))
         }
     }
@@ -437,17 +453,21 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             let now = synchronizer.currentTime().seconds
             switch decodeLag.frame(pts: pts, end: pts + (duration.isValid ? duration.seconds : 0), now: now) {
             case .show:
-                break
+                maxPresentedLag = max(maxPresentedLag, now - pts)
             case .drop:
                 return
             case .skipToKeyframe:
                 Self.logger.info("video behind by \(now - pts, privacy: .public)s: skip to next keyframe")
+                decodeLagSkips += 1
+                lastSkipSeconds = now
                 restartDecodeAtKeyframe(after: now)
                 return
             }
         }
         switch videoReceiver.enqueueImmediately(CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: frame)) {
-        case .enqueued, .cancelledDueToFlush:
+        case .enqueued:
+            lastPresentedSeconds = pts
+        case .cancelledDueToFlush:
             break
         case .enqueuedWithDecodeFailures(let errors):
             let reason = errors.first?.localizedDescription ?? String(localized: "映像をデコードできません")
@@ -494,6 +514,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         decodeQueue.removeAll()
         decodeLag.reset()
         videoReceiver?.flush()
+        lastDecodeSeconds = nil
+        lastPresentedSeconds = nil
     }
 
     private static func decodeTime(_ buffer: CMSampleBuffer) -> Double {
@@ -632,7 +654,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
 
     // MARK: - CoreMedia
 
-    private func makeFormatDescription(_ track: FMP4Track) -> CMFormatDescription? {
+    /// テストからも組み立てに使う (状態を読まない)
+    func makeFormatDescription(_ track: FMP4Track) -> CMFormatDescription? {
         if track.kind == .audio {
             var asbd = AudioStreamBasicDescription()
             asbd.mSampleRate = track.sampleRate > 0 ? track.sampleRate : 48000
@@ -719,7 +742,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         return format
     }
 
-    private func makeSampleBuffer(
+    /// テストからも組み立てに使う (`media` の列で呼ぶ)
+    func makeSampleBuffer(
         _ sample: FMP4Sample,
         format: CMFormatDescription,
         doNotDisplay: Bool = false
