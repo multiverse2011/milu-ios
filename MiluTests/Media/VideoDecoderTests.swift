@@ -305,9 +305,45 @@ private nonisolated final class DecodedFormat: @unchecked Sendable {
         // fixture (1440x1080・bt709) の縦横比と色は圧縮側の形式にある
         #expect(snapshot.0.contains("CVPixelAspectRatio"))
         #expect(snapshot.0.contains("CVImageBufferColorPrimaries"))
+        #expect(snapshot.0.contains("FullRangeVideo"))
+        // VT が元から FullRangeVideo を載せる環境では、写す処理を消してもこのテストは落ちない
         #expect(snapshot.1.isEmpty)
         #expect(snapshot.2.isEmpty)
         #expect(snapshot.3.isEmpty)
+    }
+
+    /// invalid session がコマの届かないまま続いたら、失敗として報告する
+    @Test func persistentInvalidSessionsAreReported() async throws {
+        let (video, samples) = try videoTrackAndSamples()
+        let events = DecoderEvents()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        let decoder = VideoDecoder(
+            onFrame: { _ in events.frames += 1 },
+            onFailure: { events.failures.append($0) },
+            onRestart: { events.restarts += 1 },
+            sessionFactory: { _ in
+                events.sessions += 1
+                return (nil, kVTInvalidSessionErr)
+            }
+        )
+        let keyframe = try #require(samples.first { $0.isKeyframe })
+        MediaQueue.media.async {
+            renderer.handle(.initialization([video]))
+            guard let format = renderer.makeFormatDescription(video),
+                  let buffer = renderer.makeSampleBuffer(keyframe, format: format) else { return }
+            // 作り直しても invalid のまま、キーフレームを繰り返し頼む
+            for _ in 0..<3 {
+                decoder.decode(buffer, display: true)
+            }
+        }
+
+        await waitUntil { MediaQueue.media.sync { !events.failures.isEmpty } }
+        let snapshot = MediaQueue.media.sync { (events.restarts, events.failures, events.frames) }
+        // 2 回までは次のキーフレーム待ち、3 回目で失敗として報告する
+        #expect(snapshot.0 == 2)
+        #expect(snapshot.1 == [kVTInvalidSessionErr])
+        #expect(snapshot.2 == 0)
     }
 
     /// invalid session を投げ直すのはキーフレームの同期の戻り値のときだけ

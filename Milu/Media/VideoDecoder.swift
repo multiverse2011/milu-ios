@@ -21,6 +21,10 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     private var format: CMFormatDescription?
     /// flush・session の作り直しごとに進める。その前に頼んだコマが後から届いたら捨てる
     private var epoch = 0
+    /// コマが届かないまま invalid でやり直した回数。コマが 1 つ届いたら数え直す
+    private var invalidRestarts = 0
+    /// これだけ続けて invalid なら、作り直しても直らないと見て失敗として報告する
+    private static let maxInvalidRestarts = 3
 
     init(
         onFrame: @escaping @Sendable (sending CMSampleBuffer) -> Void,
@@ -54,7 +58,8 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         if let session { VTDecompressionSessionInvalidate(session) }
     }
 
-    /// 圧縮したコマを 1 つデコードに回す。`display` が false なら、デコードだけして映さない (参照に使うコマ)
+    /// 圧縮したコマを 1 つデコードに回す。`display` が false なら、デコードだけして映さない (参照に使うコマ)。
+    /// session が無いときのキーフレームでないコマは断って次のキーフレームを待ち、invalid session は作り直して続ける
     func decode(_ sample: CMSampleBuffer, display: Bool) {
         guard let sampleFormat = CMSampleBufferGetFormatDescription(sample) else { return }
         let isSync = Self.isSync(sample)
@@ -76,18 +81,28 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
             invalidate()
             status = decodeFrame(sample, format: sampleFormat, display: display)
             if status == kVTInvalidSessionErr {
-                // 作り直しても駄目。失敗として報告せず、次のキーフレームからやり直す
+                // 作り直しても駄目。次のキーフレームからやり直す
                 invalidate()
-                onRestart()
+                restartFromInvalidSession()
             } else if status != noErr {
                 onFailure(status)
             }
         case .restartAtKeyframe:
             invalidate()
-            onRestart()
+            restartFromInvalidSession()
         case .report:
             onFailure(status)
         }
+    }
+
+    /// invalid で作り直す。コマが届かないまま続くなら、失敗として報告する (上位が形式を下げられるように)
+    private func restartFromInvalidSession() {
+        invalidRestarts += 1
+        guard invalidRestarts < Self.maxInvalidRestarts else {
+            onFailure(kVTInvalidSessionErr)
+            return
+        }
+        onRestart()
     }
 
     /// 頼んだコマを捨てる。以後に届く前のコマは渡さない。
@@ -121,7 +136,7 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
                     switch action {
                     case .restartAtKeyframe:
                         self.invalidate()
-                        self.onRestart()
+                        self.restartFromInvalidSession()
                     case .report:
                         onFailure(status)
                     case .retry:
@@ -136,6 +151,7 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
             nonisolated(unsafe) let frame = made
             MediaQueue.media.async { [weak self] in
                 guard let self, self.epoch == epoch else { return }
+                self.invalidRestarts = 0
                 onFrame(frame)
             }
         }
@@ -197,9 +213,9 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         return buffer
     }
 
-    /// 画像の attachment からは写らない拡張 (FullRangeVideo など) を、圧縮側の形式から足す
-    private static func format(_ base: CMVideoFormatDescription, adding source: CMFormatDescription) -> CMVideoFormatDescription {
-        let keys: [CFString] = [
+    /// 圧縮側の形式から写す拡張。CoreMedia と CoreVideo のキーの値は同じなので 1 つの一覧で足りる
+    private static var formatExtensions: [CFString] {
+        [
             kCMFormatDescriptionExtension_PixelAspectRatio,
             kCMFormatDescriptionExtension_CleanAperture,
             kCMFormatDescriptionExtension_ColorPrimaries,
@@ -207,9 +223,13 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
             kCMFormatDescriptionExtension_YCbCrMatrix,
             kCMFormatDescriptionExtension_FullRangeVideo,
         ]
+    }
+
+    /// 画像の attachment からは写らない拡張 (FullRangeVideo など) を、圧縮側の形式から足す
+    private static func format(_ base: CMVideoFormatDescription, adding source: CMFormatDescription) -> CMVideoFormatDescription {
         var extensions = CMFormatDescriptionGetExtensions(base) as? [CFString: Any] ?? [:]
         var added = false
-        for key in keys where extensions[key] == nil {
+        for key in formatExtensions where extensions[key] == nil {
             if let value = CMFormatDescriptionGetExtension(source, extensionKey: key) {
                 extensions[key] = value
                 added = true
@@ -232,20 +252,14 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     /// 圧縮側の形式にある縦横比・色の拡張を、出力の画像に無ければ写す。
     /// 写さないと、デコード後のコマの形式から縦横比 (pasp) や色が落ちる
     private static func copyFormatExtensions(from source: CMFormatDescription, to image: CVImageBuffer) {
-        // キーは CMFormatDescription と CVImageBuffer で同じ文字列
-        let keys: [(CFString, CFString)] = [
-            (kCMFormatDescriptionExtension_PixelAspectRatio, kCVImageBufferPixelAspectRatioKey),
-            (kCMFormatDescriptionExtension_CleanAperture, kCVImageBufferCleanApertureKey),
-            (kCMFormatDescriptionExtension_ColorPrimaries, kCVImageBufferColorPrimariesKey),
-            (kCMFormatDescriptionExtension_TransferFunction, kCVImageBufferTransferFunctionKey),
-            (kCMFormatDescriptionExtension_YCbCrMatrix, kCVImageBufferYCbCrMatrixKey),
-            // CVImageBuffer に FullRangeVideo のキーは無いので、CM のキーをそのまま使う
-            (kCMFormatDescriptionExtension_FullRangeVideo, kCMFormatDescriptionExtension_FullRangeVideo),
-        ]
-        for (extensionKey, attachmentKey) in keys {
-            guard CVBufferCopyAttachment(image, attachmentKey, nil) == nil,
-                  let value = CMFormatDescriptionGetExtension(source, extensionKey: extensionKey) else { continue }
-            CVBufferSetAttachment(image, attachmentKey, value, .shouldPropagate)
+        // CoreMedia と CoreVideo のキーは同じ値なので、形式の一覧をそのまま attachment にも使う
+        for key in formatExtensions {
+            // FullRangeVideo は画像の attachment に付けても CMVideoFormatDescriptionCreateForImageBuffer が
+            // 形式に載せないので、format(_:adding:) の側で足す
+            guard !CFEqual(key, kCMFormatDescriptionExtension_FullRangeVideo) else { continue }
+            guard CVBufferCopyAttachment(image, key, nil) == nil,
+                  let value = CMFormatDescriptionGetExtension(source, extensionKey: key) else { continue }
+            CVBufferSetAttachment(image, key, value, .shouldPropagate)
         }
     }
 }

@@ -450,7 +450,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         }
     }
 
-    /// デコードしたコマを表示の層へ。表示の時刻を過ぎたものは映さず、遅れが続けば次のキーフレームへ飛ぶ (`DecodeLag`)
+    /// デコードしたコマを表示の層へ。tolerance を超えて遅れたものは映さず、遅れが続けば次のキーフレームへ飛ぶ (`DecodeLag`)
     private func present(_ frame: sending CMSampleBuffer) {
         guard !stopped, videoEnabled, let videoReceiver else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(frame).seconds

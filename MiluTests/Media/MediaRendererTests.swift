@@ -434,4 +434,48 @@ private final class MediaRendererBundleToken {}
         #expect(!box.states.contains { $0.videoEpoch == 2 && $0.videoFailed })
         #expect(MediaQueue.media.sync { renderer.decodeLagSkips } == 0)
     }
+
+    /// 途中から送った映像 (最初が非キーフレーム) はデコードに回さず、次のキーフレームからデコードする
+    @Test func nonSyncStartWaitsForNextKeyframe() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        // 0.1〜0.5 秒はキーフレームを含まない (fixture のキーフレームは 0.52 秒ごと)
+        let mid = samples.filter { seconds($0, tracks) > 0.1 && seconds($0, tracks) < 0.5 }
+        let first = try #require(mid.first { $0.kind == .video })
+        #expect(!first.isKeyframe)
+        let keyframe = try #require(samples.first { $0.kind == .video && $0.isKeyframe && seconds($0, video) > 0.5 })
+        let keyframeSeconds = seconds(keyframe, video)
+        let rest = samples.filter {
+            let seconds = seconds($0, tracks)
+            return seconds >= keyframeSeconds - 0.001 && seconds < 1.0
+        }
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(mid))
+        }
+        // 最初の非キーフレームだけをデコードに回し、そこから先はキーフレーム待ちで捨てる
+        let afterMid = try #require(MediaQueue.media.sync { renderer.lastDecodeSeconds })
+        #expect(abs(afterMid - seconds(first, video)) < 0.001)
+        #expect(afterMid < keyframeSeconds)
+
+        // キーフレームから送り直すと、そこからデコードに回る
+        MediaQueue.media.sync {
+            renderer.handle(.samples(rest))
+        }
+        await waitUntil { MediaQueue.media.sync { (renderer.lastDecodeSeconds ?? 0) >= keyframeSeconds } }
+        let decoded = try #require(MediaQueue.media.sync { renderer.lastDecodeSeconds })
+        #expect(decoded < 1.0)
+        await waitUntil { !box.states.isEmpty }
+        #expect(!box.states.contains { $0.videoFailed })
+    }
 }

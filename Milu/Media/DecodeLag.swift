@@ -9,7 +9,7 @@ nonisolated struct DecodeLag: Sendable {
     enum Action: Equatable, Sendable {
         /// 映す
         case show
-        /// 表示の時刻を過ぎた。映さない
+        /// tolerance を超えて遅れた。映さない
         case drop
         /// 遅れが続いている。デコードを次のキーフレームから始め直す
         case skipToKeyframe
