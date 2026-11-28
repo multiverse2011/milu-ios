@@ -22,8 +22,11 @@ nonisolated struct DecodeLag: Sendable {
 
     private var lateSince: Double?
 
-    /// `pts`・`end` はコマの表示の始めと終わり、`now` は時計 (いずれも秒)
-    mutating func frame(pts: Double, end: Double, now: Double) -> Action {
+    /// 映すかと遅れを数えるかの境目は同じ `tolerance`。コマの終わり (end) は使わない。
+    /// 終わりで捨てる判定を混ぜると、1 コマより遅れたが tolerance 以内のコマを毎回捨てながら
+    /// 遅れを数え直し、飛ばないまま映像が止まる。
+    /// `pts` はコマの表示の時刻、`now` は時計 (いずれも秒)
+    mutating func frame(pts: Double, now: Double) -> Action {
         if now - pts > Self.tolerance {
             let since = lateSince ?? now
             lateSince = since
@@ -31,10 +34,10 @@ nonisolated struct DecodeLag: Sendable {
                 lateSince = nil
                 return .skipToKeyframe
             }
-        } else {
-            lateSince = nil
+            return .drop
         }
-        return end <= now ? .drop : .show
+        lateSince = nil
+        return .show
     }
 
     /// 飛んだ・止めた・開き直したとき。前の遅れを持ち越さない

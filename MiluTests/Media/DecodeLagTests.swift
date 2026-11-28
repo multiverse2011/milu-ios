@@ -8,15 +8,27 @@ import Testing
 
     @Test func onTimeFramesAreShown() {
         var lag = DecodeLag()
-        #expect(lag.frame(pts: 10, end: 10 + frame, now: 9.9) == .show)
-        // 表示の時刻を少し過ぎても、コマの終わりの前なら映す
-        #expect(lag.frame(pts: 10, end: 10 + frame, now: 10.02) == .show)
+        #expect(lag.frame(pts: 10, now: 9.9) == .show)
+        // 表示の時刻を少し過ぎても、tolerance 以内なら映す
+        #expect(lag.frame(pts: 10, now: 10.02) == .show)
     }
 
-    @Test func framesPastTheirEndAreDropped() {
+    /// tolerance を超えたコマは映さない (終わりを過ぎたかではなく、遅れで決める)
+    @Test func framesLaterThanToleranceAreDropped() {
         var lag = DecodeLag()
-        #expect(lag.frame(pts: 10, end: 10 + frame, now: 10 + frame) == .drop)
-        #expect(lag.frame(pts: 10, end: 10 + frame, now: 10.05) == .drop)
+        #expect(lag.frame(pts: 10, now: 10.2) == .drop)
+        #expect(lag.frame(pts: 10, now: 10.5) == .drop)
+    }
+
+    /// 1 コマの長さより遅れたが tolerance 以内のコマは映す (旧実装は捨て続けて映像が固まった)
+    @Test func slightlyLateFramesAreStillShown() {
+        var lag = DecodeLag()
+        // 1 コマ (1/30 秒) より遅れ、tolerance (0.1 秒) 以内。コマの終わりは過ぎているが、
+        // 旧実装は毎コマ捨て、しかも「遅れている」と数えないので、映像が止まったまま戻らなかった
+        for i in 0..<120 {
+            let pts = 20 + Double(i) * frame
+            #expect(lag.frame(pts: pts, now: pts + 2 * frame) == .show)
+        }
     }
 
     /// 一瞬の詰まりはデコーダが取り戻すので飛ばない
@@ -27,14 +39,14 @@ import Testing
         for i in 0..<15 {
             let pts = 20 + Double(i) * frame
             now = pts + 0.3
-            #expect(lag.frame(pts: pts, end: pts + frame, now: now) == .drop)
+            #expect(lag.frame(pts: pts, now: now) == .drop)
         }
         // 追いついた
-        #expect(lag.frame(pts: now + 0.2, end: now + 0.2 + frame, now: now) == .show)
+        #expect(lag.frame(pts: now + 0.2, now: now) == .show)
         // 遅れの始まりは数え直す。また遅れても 1 秒続くまで飛ばない
         let pts = now + 1
-        #expect(lag.frame(pts: pts, end: pts + frame, now: pts + 0.3) == .drop)
-        #expect(lag.frame(pts: pts, end: pts + frame, now: pts + 1.2) == .drop)
+        #expect(lag.frame(pts: pts, now: pts + 0.3) == .drop)
+        #expect(lag.frame(pts: pts, now: pts + 1.2) == .drop)
     }
 
     @Test func sustainedLagSkipsToKeyframeOnce() throws {
@@ -43,7 +55,7 @@ import Testing
         // デコーダが追いつかず、遅れが 0.2 秒から広がり続ける
         for i in 0..<45 {
             let pts = 30 + Double(i) * frame
-            actions.append(lag.frame(pts: pts, end: pts + frame, now: pts + 0.2 + Double(i) * 0.01))
+            actions.append(lag.frame(pts: pts, now: pts + 0.2 + Double(i) * 0.01))
         }
         let skip = try #require(actions.firstIndex(of: .skipToKeyframe))
         // 遅れはじめてから 1 秒たったところで 1 度だけ
@@ -53,10 +65,10 @@ import Testing
 
     @Test func resetForgetsEarlierLag() {
         var lag = DecodeLag()
-        #expect(lag.frame(pts: 40, end: 40 + frame, now: 40.5) == .drop)
+        #expect(lag.frame(pts: 40, now: 40.5) == .drop)
         lag.reset()
         // reset の前の遅れから数えない
-        #expect(lag.frame(pts: 41, end: 41 + frame, now: 41.6) == .drop)
-        #expect(lag.frame(pts: 42, end: 42 + frame, now: 42.5) == .drop)
+        #expect(lag.frame(pts: 41, now: 41.6) == .drop)
+        #expect(lag.frame(pts: 42, now: 42.5) == .drop)
     }
 }

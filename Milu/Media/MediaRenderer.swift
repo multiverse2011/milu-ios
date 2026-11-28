@@ -450,13 +450,12 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private func present(_ frame: sending CMSampleBuffer) {
         guard !stopped, videoEnabled, let videoReceiver else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(frame).seconds
-        let duration = CMSampleBufferGetDuration(frame)
         // 層へ渡す時点の遅れ。再生中だけ数える
         var lag: Double?
         if started, synchronizer.rate > 0 {
             let now = synchronizer.currentTime().seconds
             lag = now - pts
-            switch decodeLag.frame(pts: pts, end: pts + (duration.isValid ? duration.seconds : 0), now: now) {
+            switch decodeLag.frame(pts: pts, now: now) {
             case .show:
                 break
             case .drop:
