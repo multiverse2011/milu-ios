@@ -91,7 +91,7 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
     }
 
     /// 頼んだコマを捨てる。以後に届く前のコマは渡さない。
-/// 古いコールバックは epoch で捨てるので、ここで非同期のデコードを待たない (待つと `media` の列が止まる)
+    /// 古いコールバックは epoch で捨てるので、ここで非同期のデコードを待たない (待つと `media` の列が止まる)
     func flush() {
         epoch += 1
     }
