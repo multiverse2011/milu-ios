@@ -90,10 +90,10 @@ nonisolated final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    /// 頼んだコマを捨てる。以後に届く前のコマは渡さない
+    /// 頼んだコマを捨てる。以後に届く前のコマは渡さない。
+/// 古いコールバックは epoch で捨てるので、ここで非同期のデコードを待たない (待つと `media` の列が止まる)
     func flush() {
         epoch += 1
-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
     }
 
     private func decodeFrame(_ sample: CMSampleBuffer, format sampleFormat: CMFormatDescription, display: Bool) -> OSStatus {
