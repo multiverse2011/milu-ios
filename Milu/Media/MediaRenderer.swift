@@ -86,19 +86,21 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private var pumpTimer: DispatchSourceTimer?
     static let decodeAhead = 0.5
 
-    // テストからの観察口。`media` の列で読む。挙動には関わらない
-    /// デコードに回した最後の標本の時刻 (秒)
+    /// いまの時計 (秒)。始まる前は始める位置。pump とテストで使う
+    var clockSeconds: Double { started ? synchronizer.currentTime().seconds : (startAt ?? 0) }
+
+    // テストからの観察口。`media` の列で読む。挙動には関わらない。
+    // `lastDecodeSeconds` と `lastPresentedSeconds` は `flushVideo` で消え、ほかは開き直しても残る
+    /// デコードに回した最後のコマのデコードの時刻 (DTS。無ければ表示の時刻) (秒)
     private(set) var lastDecodeSeconds: Double?
     /// 表示の層へ渡した最後のコマの表示の時刻 (秒)
     private(set) var lastPresentedSeconds: Double?
-    /// 映したコマのうち、時計より最も遅れていたものの遅れ (秒)
+    /// 層に渡したコマのうち、時計より最も遅れていたものの遅れ (秒)。再生中だけ数える
     private(set) var maxPresentedLag = 0.0
     /// 遅れで次のキーフレームへ飛んだ回数
     private(set) var decodeLagSkips = 0
-    /// 最後に飛んだときの時計 (秒)
+    /// 遅れで飛んだときの時計 (秒)
     private(set) var lastSkipSeconds: Double?
-    /// いまの時計 (秒)。始まる前は始める位置
-    var clockSeconds: Double { started ? synchronizer.currentTime().seconds : (startAt ?? 0) }
 
     @MainActor
     init(displayLayer: AVSampleBufferDisplayLayer, onState: @escaping @Sendable (RendererState) -> Void) {
@@ -449,11 +451,14 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         guard !stopped, videoEnabled, let videoReceiver else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(frame).seconds
         let duration = CMSampleBufferGetDuration(frame)
+        // 層へ渡す時点の遅れ。再生中だけ数える
+        var lag: Double?
         if started, synchronizer.rate > 0 {
             let now = synchronizer.currentTime().seconds
+            lag = now - pts
             switch decodeLag.frame(pts: pts, end: pts + (duration.isValid ? duration.seconds : 0), now: now) {
             case .show:
-                maxPresentedLag = max(maxPresentedLag, now - pts)
+                break
             case .drop:
                 return
             case .skipToKeyframe:
@@ -467,6 +472,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         switch videoReceiver.enqueueImmediately(CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: frame)) {
         case .enqueued:
             lastPresentedSeconds = pts
+            if let lag { maxPresentedLag = max(maxPresentedLag, lag) }
         case .cancelledDueToFlush:
             break
         case .enqueuedWithDecodeFailures(let errors):
@@ -495,14 +501,22 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         report(message: reason, force: true)
     }
 
+    /// 飛び直しで捨てるコマか。キーフレームでないか、表示の時刻を過ぎたもの
+    static func dropsAtRestart(isSync: Bool, seconds: Double, now: Double) -> Bool {
+        !isSync || seconds < now
+    }
+
     /// デコードを捨て、`now` 以降の最初のキーフレームから始め直す。列に無ければ、次に届くキーフレームから
     private func restartDecodeAtKeyframe(after now: Double) {
         decoder?.flush()
         videoReceiver?.flush()
         decodeLag.reset()
         while let first = decodeQueue.first,
-              Self.flag(first, kCMSampleAttachmentKey_NotSync)
-              || CMSampleBufferGetPresentationTimeStamp(first).seconds < now {
+              Self.dropsAtRestart(
+                  isSync: !Self.flag(first, kCMSampleAttachmentKey_NotSync),
+                  seconds: CMSampleBufferGetPresentationTimeStamp(first).seconds,
+                  now: now
+              ) {
             decodeQueue.removeFirst()
         }
         if decodeQueue.isEmpty { skipVideoUntilKeyframe = true }

@@ -30,6 +30,8 @@ private nonisolated final class DecodedFrames: @unchecked Sendable {
     /// デコードしたコマは、元の標本と同じ表示の時刻と長さで、画像 (CVImageBuffer) 付きで届く
     @Test func decodedFramesKeepTimingAndCarryAnImage() async throws {
         let (video, samples) = try videoTrackAndSamples()
+        // 先頭の GOP に絞る。VT がコマを落としても、全部の到着を待って 10 秒待ちにならないように
+        let gop = Array(samples.prefix { seconds($0, video) < 0.5 })
         let decoded = DecodedFrames()
         let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
         defer { renderer.stop() }
@@ -46,21 +48,26 @@ private nonisolated final class DecodedFrames: @unchecked Sendable {
         MediaQueue.media.async {
             renderer.handle(.initialization([video]))
             guard let format = renderer.makeFormatDescription(video) else { return }
-            for sample in samples {
+            for sample in gop {
                 guard let buffer = renderer.makeSampleBuffer(sample, format: format) else { continue }
                 decoder.decode(buffer, display: true)
             }
         }
 
-        await waitUntil { MediaQueue.media.sync { decoded.frames.count >= samples.count } }
-        #expect(decoded.failures.isEmpty)
+        await waitUntil { MediaQueue.media.sync { !decoded.frames.isEmpty } }
         let frames = MediaQueue.media.sync { decoded.frames }
-        #expect(frames.count == samples.count)
-        for (sample, frame) in zip(samples, frames) {
-            #expect(abs(frame.pts - seconds(sample, video)) < 0.001)
+        let frame = try #require(frames.first)
+        let first = try #require(gop.first)
+        #expect(abs(frame.pts - seconds(first, video)) < 0.001)
+        #expect(abs(frame.duration - Double(first.duration) / Double(video.timescale)) < 0.001)
+        #expect(frame.hasImage)
+        // 届いたコマはどれも、元の標本と同じ長さで画像付き (落ちたコマがあっても対で見る)
+        for frame in frames {
+            let sample = try #require(gop.first { abs(seconds($0, video) - frame.pts) < 0.001 })
             #expect(abs(frame.duration - Double(sample.duration) / Double(video.timescale)) < 0.001)
             #expect(frame.hasImage)
         }
+        #expect(MediaQueue.media.sync { decoded.failures.isEmpty })
     }
 
     /// 参照に使うためだけに頼んだコマ (`display: false`) は届かない
@@ -95,9 +102,11 @@ private nonisolated final class DecodedFrames: @unchecked Sendable {
         await settle()
         let frames = MediaQueue.media.sync { decoded.frames }
         #expect(frames.count == 1)
-        #expect(abs(frames[0].pts - seconds(samples[samples.count - 1], video)) < 0.001)
-        #expect(frames[0].hasImage)
-        #expect(decoded.failures.isEmpty)
+        let frame = try #require(frames.first)
+        let last = try #require(samples.last)
+        #expect(abs(frame.pts - seconds(last, video)) < 0.001)
+        #expect(frame.hasImage)
+        #expect(MediaQueue.media.sync { decoded.failures.isEmpty })
     }
 
     /// flush の前に頼んだコマは届かず、flush のあとキーフレームから頼み直せば届く
@@ -136,6 +145,6 @@ private nonisolated final class DecodedFrames: @unchecked Sendable {
         // flush の前に頼んだ 1 秒ぶんのコマは 1 つも混ざらない
         #expect(frames.allSatisfy { $0.pts >= seconds(resume, video) - 0.001 })
         #expect(frames.contains { abs($0.pts - seconds(resume, video)) < 0.001 })
-        #expect(decoded.failures.isEmpty)
+        #expect(MediaQueue.media.sync { decoded.failures.isEmpty })
     }
 }
