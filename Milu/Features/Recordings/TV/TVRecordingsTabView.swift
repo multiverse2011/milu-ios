@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// tvOS の録画のタブ (TV-Recordings・TV-RecordingsEmpty)。上に焦点の当たっている録画の大きな情報を固定し、
-/// その下で日付ごとのカードの列を縦にスクロールする。決定の長押しでメニューを出し、「詳細」で詳細 (TV-RecordingDetail)。
+/// tvOS の録画のタブ (TV-Recordings・TV-RecordingsEmpty)。案内の 1 行の下に日付ごとのカードの列を並べ、
+/// 縦にスクロールする。決定の長押しでメニューを出し、「詳細」で詳細 (TV-RecordingDetail)。
 struct TVRecordingsTabView: View {
     /// 録画がまだ無いときの「ライブへ」
     var onGoLive: () -> Void = {}
@@ -9,8 +9,8 @@ struct TVRecordingsTabView: View {
     @Environment(AppModel.self) private var app
     @State private var model = RecordingsModel()
     @FocusState private var focused: Int64?
-    /// 長押しメニューにフォーカスが移っている間は `focused` が nil になる。上部の情報と、詳細を
-    /// 閉じたときの戻り先に使う「最後にフォーカスした録画」
+    /// 長押しメニューにフォーカスが移っている間は `focused` が nil になる。詳細を閉じたときの
+    /// 戻り先に使う「最後にフォーカスした録画」
     @State private var lastFocused: Int64?
     @State private var cover: Cover?
     @State private var alertMessage: String?
@@ -90,88 +90,52 @@ struct TVRecordingsTabView: View {
     }
 
     private var list: some View {
-        // hero は焦点の録画の情報なので縦のスクロールの外に置き、下の行へ移っても上に残す (#19)
-        VStack(alignment: .leading, spacing: 34) {
-            heroBlock
-                .padding(.trailing, 40)
-            ScrollView(.vertical) {
-                listRows
-            }
-            // 焦点のカードはスクロールの上端に合わせて送られ、浮き上がりと影がその縁で切れる。
-            // 縁だけを hero との間 (34) の中へ 30 上げる。hero の字の下端 (余白 6 を含め 40 上) には届かない。
-            // safeAreaBar の帯は、tvOS が送り先に安全領域を使わず、実機でカードが帯に潜ったのでやめた
-            .scrollClipDisabled()
-            .mask { Rectangle().padding(.top, -30) }
-        }
-        .padding(.top, 56)
-    }
-
-    private var listRows: some View {
-        VStack(alignment: .leading, spacing: 34) {
-            ForEach(model.sections, id: \.date) { section in
-                VStack(alignment: .leading, spacing: 16) {
-                    dateHeading(section.date)
-                    ScrollView(.horizontal) {
-                        LazyHStack(alignment: .top, spacing: 48) {
-                            ForEach(section.entries) { recording in
-                                card(recording)
+        // 焦点の録画の大きな情報 (hero) は置かない。題・局・時刻は焦点のカードの下にも出て重なり、
+        // 上に固定すると題の行数で一覧が上下にずれ、カードの浮き上がりがスクロールの縁で切れた (#19)。
+        // 案内の 1 行だけを先頭に置き、行と一緒に流す
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 34) {
+                guideLine
+                ForEach(model.sections, id: \.date) { section in
+                    VStack(alignment: .leading, spacing: 16) {
+                        dateHeading(section.date)
+                        ScrollView(.horizontal) {
+                            LazyHStack(alignment: .top, spacing: 48) {
+                                ForEach(section.entries) { recording in
+                                    card(recording)
+                                }
                             }
+                            .padding(.vertical, 16)
+                            .padding(.horizontal, 4)
                         }
-                        .padding(.vertical, 16)
-                        .padding(.horizontal, 4)
+                        .scrollClipDisabled()
                     }
-                    .scrollClipDisabled()
                 }
             }
+            // 左の余白は TabView(.sidebarAdaptable) の安全領域に任せる
+            .padding(.trailing, 40)
+            .padding(.top, 56)
+            .padding(.bottom, 60)
         }
-        // 左の余白は TabView(.sidebarAdaptable) の安全領域に任せる
-        .padding(.trailing, 40)
-        .padding(.bottom, 60)
     }
 
-    /// 焦点の当たっている録画の大きな情報 (絵の上のほう)
-    @ViewBuilder
-    private var heroBlock: some View {
-        if let recording = hero {
-            VStack(alignment: .leading, spacing: 16) {
-                // 字の間は画面案の全角の空き。文言そのものには入れない (訳す鍵を汚さない)
-                HStack(spacing: 14) {
-                    Text("録画")
-                        .foregroundStyle(.secondary)
-                        .fontWeight(.semibold)
-                    Text("長押しでメニューから詳細")
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 12, height: 12)
-                        Text("まだ観ていない")
-                    }
-                    .padding(.leading, 8)
-                }
-                .font(.callout)
+    /// 一覧の先頭の案内の 1 行。字の間は画面案の全角の空き。文言そのものには入れない (訳す鍵を汚さない)
+    private var guideLine: some View {
+        HStack(spacing: 14) {
+            Text("録画")
                 .foregroundStyle(.secondary)
-
-                HStack(spacing: 16) {
-                    unseenDot(recording, size: 24)
-                    Text(recording.title)
-                        .font(DenpaFont.font(.title))
-                        .fontWeight(.bold)
-                        .lineLimit(2)
-                }
-                Text(metaLine(recording))
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                if recording.recording {
-                    Text("● 録画中")
-                        .font(.callout.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
-                        .background(TVTheme.record, in: RoundedRectangle(cornerRadius: 8))
-                }
+                .fontWeight(.semibold)
+            Text("長押しでメニューから詳細")
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 12, height: 12)
+                Text("まだ観ていない")
             }
-            .padding(.bottom, 6)
+            .padding(.leading, 8)
         }
+        .font(.callout)
+        .foregroundStyle(.secondary)
     }
 
     private var emptyView: some View {
@@ -231,14 +195,6 @@ struct TVRecordingsTabView: View {
         }
     }
 
-    @ViewBuilder
-    private func unseenDot(_ recording: Recording, size: CGFloat) -> some View {
-        Circle()
-            .fill(Color.accentColor)
-            .frame(width: size, height: size)
-            .opacity(unseen(recording) ? 1 : 0)
-    }
-
     private func unseen(_ recording: Recording) -> Bool {
         recording.resumeMs == nil && recording.watchedAt == nil
     }
@@ -248,20 +204,7 @@ struct TVRecordingsTabView: View {
         return "\(recording.serviceName) · \(Wording.time(start))"
     }
 
-    /// 上の大きな情報の事実の行 (局 · 日付 時刻 · 長さ)
-    private func metaLine(_ recording: Recording) -> String {
-        let start = Date(timeIntervalSince1970: Double(recording.startAt) / 1000)
-        let length = Wording.duration(Wording.effectiveDurationMs(of: model.entry(for: recording)))
-        return "\(recording.serviceName) · \(Wording.dateShort(start)) \(Wording.time(start)) · \(length)"
-    }
-
     // MARK: - 決まり
-
-    private var hero: Recording? {
-        // ふだんはフォーカスに直接合わせ、メニューで nil の間だけ最後にフォーカスした録画にする
-        let id = focused ?? lastFocused
-        return model.visible.first { $0.id == id } ?? model.visible.first
-    }
 
     /// 長押しメニューから詳細を開くと、閉じたときに焦点が既定の先頭へ落ちる。最後にフォーカスした
     /// カードへ戻す。消えた録画なら何もしない (先頭に任せる)。閉じた直後はフォーカスエンジンが
