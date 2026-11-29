@@ -16,7 +16,8 @@ jobs:
   ios-tests:
     name: ios-tests
     runs-on: xcode-27
-    timeout-minutes: 25
+    # ステップの上限の合計 (20 + 8 + 15) より長くし、ステップの上限で切れたあとも失敗時の xcresult のアップロードが走るようにする
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,7 +30,9 @@ jobs:
       - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
       - name: Generate Xcode project
         run: xcodegen generate
+      # PR #25 の run 46241913773 で 14 分 6 秒かかったことがある
       - name: Run unit tests on iPhone 17
+        timeout-minutes: 20
         env:
           TEST_RUNNER_MILU_SKIP_AUDIO_ONLY_RENDERER_TEST: '1'
         run: |
@@ -41,11 +44,29 @@ jobs:
             -resultBundlePath DerivedData/results/Milu-iOS.xcresult \
             -enableCodeCoverage YES \
             CODE_SIGN_IDENTITY=-
+      # iPad のシミュレータが起動しないまま、ジョブの上限まで待ちきらないようにする (#15)。
+      # 1 回 180 秒で区切り、起動しなければ 1 回だけ起動し直す。perl の alarm は macOS に標準である時間切れの手段
+      - name: Boot iPad simulator
+        timeout-minutes: 8
+        run: |
+          name='iPad Air 11-inch (M4)'
+          udid=$(xcrun simctl list devices available -j | python3 -Ic 'import json, sys; print(next((d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"] == sys.argv[1]), ""))' "$name")
+          [ -n "$udid" ] || { echo "::error::シミュレータ「$name」が見つからない"; exit 1; }
+          # 次のステップが同じ端末を指すよう、名前でなく UDID で渡す
+          echo "IPAD_UDID=$udid" >> "$GITHUB_ENV"
+          boot() { perl -e 'alarm shift; exec @ARGV' 180 xcrun simctl bootstatus "$udid" -b; }
+          if ! boot; then
+            echo "::warning::iPad のシミュレータ ($udid) が 180 秒で起動しないので、起動し直す"
+            perl -e 'alarm shift; exec @ARGV' 60 xcrun simctl shutdown "$udid" || true
+            boot || { echo "::error::iPad のシミュレータ ($udid) が起動し直しても 180 秒で起動しない"; exit 1; }
+          fi
       # iPhone のシミュレータは PiP を使えず、PiP のテストが飛ばされるので、iPad で走らせる
+      # 成功した run で 11 分 6 秒かかったことがある (run 46237143245)
       - name: Run PiP tests on iPad
+        timeout-minutes: 15
         run: |
           xcodebuild test -project Milu.xcodeproj -scheme Milu \
-            -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M4)' \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" \
             -derivedDataPath DerivedData/ios \
             -resultBundlePath DerivedData/results/Milu-iPad-PiP.xcresult \
             -only-testing:MiluTests/PictureInPictureTests \
