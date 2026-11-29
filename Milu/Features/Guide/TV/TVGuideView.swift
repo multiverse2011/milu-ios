@@ -113,9 +113,12 @@ private struct TVGuideBoard: View {
     private var from: Double { Double(model.tvFrom) }
     private var to: Double { Double(model.tvTo) }
 
-    private var totalHeight: Double {
-        GuideLayout.height(rangeStart: from, rangeEnd: to, pointsPerMinute: GuideLayout.tvPointsPerMinute)
+    private func totalHeight(_ range: TimeRange) -> Double {
+        GuideLayout.height(rangeStart: range.from, rangeEnd: range.to, pointsPerMinute: GuideLayout.tvPointsPerMinute)
     }
+
+    /// 表の時刻の範囲。`from` / `to` は読むたびに放送日の暦計算をするので、body の評価で 1 回だけ読んで渡す
+    private typealias TimeRange = (from: Double, to: Double)
 
     private var contentWidth: Double {
         max(0, Double(guide.services.count) * (GuideLayout.tvColumnWidth + GuideLayout.tvColumnGap) - GuideLayout.tvColumnGap)
@@ -322,6 +325,8 @@ private struct TVGuideBoard: View {
     }
 
     private func grid(size: CGSize, now: Date) -> some View {
+        let range: TimeRange = (from, to)
+        let days = model.tvDays
         let rows = rowRange(size: size)
         let columnsInRange = columnRange(size: size)
         let focusColumns = columnsInRange.map { column in
@@ -333,15 +338,15 @@ private struct TVGuideBoard: View {
         let focused = opened == nil && !isRestoringDetailFocus && selected?.column == highlightedColumn ? selected : nil
         let highlighted = focused.flatMap { GuideCursorMotion.program($0, in: guide.services) }
         let gridCells = columnsInRange.map { column in
-            (column: column, cells: cells(in: column, rows: rows, highlighted: highlighted))
+            (column: column, cells: cells(in: column, rows: rows, range: range, highlighted: highlighted))
         }
         let nowY = nowOffset(now: now)
-        let ruler = timeColumn(now: now, nowY: nowY, rows: rows)
+        let ruler = timeColumn(now: now, nowY: nowY, rows: rows, range: range, days: days)
         return GuideGridScroll(scroll: scroll) { position in
             let x = timeWidth - position.x
             return ZStack(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
-                    columns(gridCells, height: size.height, nowY: nowY, scrollY: position.y)
+                    columns(gridCells, height: size.height, nowY: nowY, scrollY: position.y, range: range, days: days)
                         .offset(x: x)
                         .transaction { $0.animation = nil }
                     if let nowY {
@@ -431,7 +436,7 @@ private struct TVGuideBoard: View {
     /// マス・過ぎた所の黒・放送日の境目の線。見えている範囲と前後だけを作る
     private func columns(
         _ gridCells: [(column: Int, cells: [Cell])], height: Double,
-        nowY: Double?, scrollY: Double
+        nowY: Double?, scrollY: Double, range: TimeRange, days: [Date]
     ) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(gridCells, id: \.column) { column, cells in
@@ -451,15 +456,15 @@ private struct TVGuideBoard: View {
                 }
             }
             // 起点より後の 4:00 に、時刻の列の日付見出しと同じ位置で線を引く。
-            ForEach(model.tvDays, id: \.self) { day in
+            ForEach(days, id: \.self) { day in
                 let start = GuideLayout.broadcastRange(for: day).from
-                if start > Int64(from) {
+                if start > Int64(range.from) {
                     Rectangle()
                         .fill(.secondary.opacity(0.35))
                         .frame(width: contentWidth, height: 1)
                         .offset(y: GuideLayout.offset(
                             of: Double(start),
-                            from: from,
+                            from: range.from,
                             pointsPerMinute: GuideLayout.tvPointsPerMinute
                         ) - scrollY)
                         .allowsHitTesting(false)
@@ -475,16 +480,17 @@ private struct TVGuideBoard: View {
                     .allowsHitTesting(false)
             }
         }
-        .frame(width: contentWidth, height: totalHeight, alignment: .topLeading)
+        .frame(width: contentWidth, height: totalHeight(range), alignment: .topLeading)
     }
 
     /// 時刻の列。時の数字と、日の境目 (4:00) には日付の見出し、いまの線の左には分 (TV-Guide の画面案)。
     /// 地の色で塗って切り取る (横に送ったマスがここへ潜り込まないように)
-    private func timeColumn(now: Date, nowY: Double?, rows: ClosedRange<Double>) -> some View {
+    private func timeColumn(now: Date, nowY: Double?, rows: ClosedRange<Double>, range: TimeRange, days: [Date]) -> some View {
         let ppm = GuideLayout.tvPointsPerMinute
         let hourMillis = 3_600_000.0
-        let endHour = Int(((to - from) / hourMillis).rounded())
-        let headings = Dictionary(uniqueKeysWithValues: model.tvDays.map {
+        let from = range.from
+        let endHour = Int(((range.to - from) / hourMillis).rounded())
+        let headings = Dictionary(uniqueKeysWithValues: days.map {
             (GuideLayout.broadcastRange(for: $0).from, GuideLayout.dayHeading(for: $0))
         })
         // 時刻の目盛りもマスと同じ範囲を作り、送りの途中で欠けないようにする。
@@ -524,7 +530,7 @@ private struct TVGuideBoard: View {
                     .offset(y: nowY - 14)
             }
         }
-        .frame(width: timeWidth, height: totalHeight, alignment: .topLeading)
+        .frame(width: timeWidth, height: totalHeight(range), alignment: .topLeading)
         .background(.background)
         .clipped()
     }
@@ -623,15 +629,15 @@ private struct TVGuideBoard: View {
     }
 
     private func cells(
-        in column: Int, rows: ClosedRange<Double>, highlighted: (column: Int, program: GuideProgram)?
+        in column: Int, rows: ClosedRange<Double>, range: TimeRange, highlighted: (column: Int, program: GuideProgram)?
     ) -> [Cell] {
         let service = guide.services[column]
         return service.programs.compactMap { program in
             guard let frame = GuideLayout.frame(
                 start: Double(program.startAt),
                 end: Double(program.endAt),
-                rangeStart: from,
-                rangeEnd: to,
+                rangeStart: range.from,
+                rangeEnd: range.to,
                 pointsPerMinute: GuideLayout.tvPointsPerMinute
             ),
                 frame.top <= rows.upperBound,
