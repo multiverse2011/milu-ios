@@ -21,7 +21,7 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
     private static let logger = Logger(subsystem: "com.ayushio.milu", category: "playback")
     private static let overAhead: Double = 30
     private static let underAhead: Double = 20
-    private static let overBytes = 64 * 1024 * 1024
+    private static let overBytes: Int64 = 64 * 1024 * 1024
 
     let url: URL
     private let mode: Mode
@@ -45,8 +45,9 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
     private var statusCode = 0
     private var errorBody = Data()
     private var receivedData = false
-    // shortcut: pendingBytes は「最後に suspend/resume してから受けた量」で、いま溜まっている量そのものではない。64 MB の判定は近似
-    private var pendingBytes = 0
+    private var receivedBodyBytes: Int64 = 0
+    // 最後の suspend/resume から受けた量で 64 MB の上限を近似する。
+    private var bytesAtLastPacingChange: Int64 = 0
     private var suspended = false
     private var timer: DispatchSourceTimer?
     /// cancel のあとに、もう列に積まれていた delegate のコールバックを捨てる印。古い接続の標本が新しいレンダラに混ざらないように
@@ -59,11 +60,8 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
     private var responseCodec: String?
     private var responseRung: String?
 
-    /// 統計の更新時だけ media の列で読む。デモと HTTP 接続が終わったあとは値がない。
-    var receivedBytes: Int64? {
-        guard statusCode == 200, let task else { return nil }
-        return task.countOfBytesReceived
-    }
+    /// media の列で読む。先読みの制御で数えている HTTP 本文の累計なので、終端後も使える。
+    var receivedBytes: Int64? { statusCode == 200 ? receivedBodyBytes : nil }
 
     /// テストで、閉じられていないかを確かめる
     var isCancelled: Bool { MediaQueue.media.sync { cancelled } }
@@ -194,7 +192,7 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
             return
         }
         receivedData = true
-        pendingBytes += data.count
+        receivedBodyBytes += Int64(data.count)
         for event in demuxer.feed(data) { deliver(event) }
     }
 
@@ -243,19 +241,20 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
     private func checkPacing() {
         guard let task else { return }
         let ahead = pace()
+        let pendingBytes = receivedBodyBytes - bytesAtLastPacingChange
         // 試しの接続 (holding) は止めない。`pace` は今のレンダラの溜まりで、一時停止中は上限を超えたままなので、
         // 止めると ready まで進まない。採用までは初期化と最初の映像の標本だけで、release のあとは今までどおり
         if !suspended, !holding, (ahead > Self.overAhead || pendingBytes > Self.overBytes) {
             if task.state == .running {
                 task.suspend()
                 suspended = true
-                pendingBytes = 0
+                bytesAtLastPacingChange = receivedBodyBytes
                 Self.logger.info("suspend: ahead=\(ahead, privacy: .public)")
             }
         } else if suspended, task.state == .suspended, ahead < Self.underAhead {
             task.resume()
             suspended = false
-            pendingBytes = 0
+            bytesAtLastPacingChange = receivedBodyBytes
             Self.logger.info("resume: ahead=\(ahead, privacy: .public)")
         }
     }

@@ -25,6 +25,20 @@ private final class BundleToken {}
         }
     }
 
+    @Test @MainActor func receivedBytesAreAvailableAfterConnectionEnds() async throws {
+        let data = try fixture()
+        let server = try OneShotHTTPServer(headers: ["Content-Type": "video/mp4"], body: data, bodyDelay: 0)
+        defer { server.stop() }
+        let finished = Box(false)
+        let loader = StreamLoader(url: server.url, mode: .live, pace: { 0 })
+        loader.onFinish = { _ in finished.value = true }
+        loader.start()
+        defer { loader.cancel() }
+
+        await waitUntil { MediaQueue.media.sync { finished.value } }
+        #expect(MediaQueue.media.sync { loader.receivedBytes } == Int64(data.count))
+    }
+
     @Test func dropsDataDeliveredAfterCancel() throws {
         let data = try fixture()
         let events = Box(0)

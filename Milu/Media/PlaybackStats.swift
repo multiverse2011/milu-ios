@@ -1,6 +1,7 @@
 import Foundation
 
 /// レンダラから画面へ渡す、ある時点の再生の統計 (D11)。
+/// 実際に画面に映った時刻は取得できないので、表示の層に渡す時点の値を使う。
 nonisolated struct PlaybackStats: Sendable {
     enum Mode: Sendable {
         case live, recording, chase
@@ -13,10 +14,11 @@ nonisolated struct PlaybackStats: Sendable {
     let mode: Mode
     let clock: Double
     var presentedPTS: Double?
-    var maxPresentedLag = 0.0
+    var latestVideoDelay: Double?
+    var maxVideoDelay: Double?
     var decodeLagSkips = 0
     var lastSkipTime: Double?
-    var lateFramesDropped = 0
+    var droppedVideoFrames = 0
     var buffered = 0.0
     var rate = 0.0
     var awaitingKeyframe = false
@@ -25,18 +27,21 @@ nonisolated struct PlaybackStats: Sendable {
     var height = 0
     var frameRate = 0.0
     var decodeQueueCount = 0
+    var videoFailed = false
+    var videoMessage: String?
     var audioCodec: String?
     var channels = 0
     var sampleRate = 0.0
+    /// エンキュー結果や flush からの推定。レンダラ内部の状態は取得できない。
     var audioState: AudioState = .waiting
     var receivedBytes: Int64?
     var generation = 0
     var videoEpoch = 0
 
-    /// 時計より表示の層に渡したコマが後ろなら正、先なら負 (秒)。
-    var videoLag: Double? {
+    /// 表示の層に渡した最後のコマの PTS が時計より先なら正 (秒)。
+    var queuedVideoLead: Double? {
         guard let presentedPTS else { return nil }
-        let difference = clock - presentedPTS
+        let difference = presentedPTS - clock
         return difference.isFinite ? difference : nil
     }
 }

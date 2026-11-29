@@ -3675,26 +3675,6 @@
         }
       }
     },
-    "音と映像のズレ" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A/V Offset"
-          }
-        }
-      }
-    },
-    "最大遅れ" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Maximum Video Lag"
-          }
-        }
-      }
-    },
     "飛び直し" : {
       "localizations" : {
         "en" : {
@@ -3710,7 +3690,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Buffered"
+            "value" : "Queued Video Lead"
           }
         }
       }
@@ -3731,16 +3711,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Decode Queue"
-          }
-        }
-      }
-    },
-    "デコード後に破棄" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Late Decoded Frames Dropped"
           }
         }
       }
@@ -3841,6 +3811,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Failed"
+          }
+        }
+      }
+    },
+    "映像の遅れ" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video Delay"
+          }
+        }
+      }
+    },
+    "最大 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max %@"
+          }
+        }
+      }
+    },
+    "バッファ" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buffered"
+          }
+        }
+      }
+    },
+    "映さず捨てたコマ" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video Frames Dropped"
+          }
+        }
+      }
+    },
+    "映像の失敗" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video Failure"
+          }
+        }
+      }
+    },
+    "録画 (再生)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録画"
           }
         }
       }

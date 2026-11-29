@@ -85,7 +85,7 @@ struct PlaybackStatsSettings: View {
 protocol PlaybackStatsSession: AnyObject {
     var pictureInPictureActive: Bool { get }
     var rendererState: RendererState { get }
-    func setPlaybackStatsEnabled(_ enabled: Bool)
+    func setPlaybackStatsEnabled(_ enabled: Bool, source: UUID)
 }
 
 extension PlaybackSession: PlaybackStatsSession {}
@@ -98,26 +98,49 @@ struct PlaybackStatsOverlay: View {
     @AppStorage(PlaybackStatsPreferences.cornerKey) private var corner = PlaybackStatsPreferences.Corner.topLeft
     @AppStorage(PlaybackStatsPreferences.textSizeKey) private var textSize = PlaybackStatsPreferences.TextSize.medium
 
+    @State private var collectionID = UUID()
+    @State private var isVisible = false
+
     private struct CollectionSetting: Equatable {
-        let session: ObjectIdentifier
+        let session: any PlaybackStatsSession
         let enabled: Bool
+
+        // 画面を開いたままセッションだけ変わったときも、設定を渡し直す。
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            ObjectIdentifier(lhs.session) == ObjectIdentifier(rhs.session) && lhs.enabled == rhs.enabled
+        }
     }
 
     var body: some View {
-        Group {
-            if enabled, !session.pictureInPictureActive, let stats = session.rendererState.playbackStats {
-                panel(stats.displayText)
-                    .padding(inset)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner.alignment)
+        Color.clear
+            .allowsHitTesting(false)
+            .overlay {
+                if enabled, !session.pictureInPictureActive, let stats = session.rendererState.playbackStats {
+                    panel(stats.displayText)
+                        .padding(inset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner.alignment)
+                }
             }
-        }
-        .onChange(of: CollectionSetting(session: ObjectIdentifier(session), enabled: enabled), initial: true) { _, setting in
-            session.setPlaybackStatsEnabled(setting.enabled)
-        }
+            .onAppear {
+                isVisible = true
+                session.setPlaybackStatsEnabled(enabled, source: collectionID)
+            }
+            .onChange(of: CollectionSetting(session: session, enabled: enabled)) { old, current in
+                guard isVisible else { return }
+                if ObjectIdentifier(old.session) != ObjectIdentifier(current.session) {
+                    old.session.setPlaybackStatsEnabled(false, source: collectionID)
+                }
+                current.session.setPlaybackStatsEnabled(current.enabled, source: collectionID)
+            }
+            .onDisappear {
+                isVisible = false
+                session.setPlaybackStatsEnabled(false, source: collectionID)
+            }
     }
 
     private var inset: CGFloat {
         #if os(tvOS)
+        // 映像はセーフエリア外まで広がるので、テレビのオーバースキャンに備えて端から離す。
         72
         #else
         8

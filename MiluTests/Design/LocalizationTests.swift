@@ -33,6 +33,7 @@ struct LocalizationTests {
         let enPath = try #require(Bundle.main.path(forResource: "en", ofType: "lproj"))
         let enBundle = try #require(Bundle(path: enPath))
         #expect(enBundle.localizedString(forKey: "録画", value: nil, table: nil) == "Recordings")
+        #expect(enBundle.localizedString(forKey: "録画 (再生)", value: nil, table: nil) == "Recording")
         #expect(enBundle.localizedString(forKey: "録画 (操作)", value: nil, table: nil) == "Record")
         #expect(enBundle.localizedString(forKey: "再生", value: nil, table: nil) == "Play")
         #expect(enBundle.localizedString(forKey: "再生 (設定)", value: nil, table: nil) == "Playback")

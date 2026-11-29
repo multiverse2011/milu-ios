@@ -121,7 +121,7 @@ private final class MediaRendererBundleToken {}
         @MainActor final class Box {
             var states: [RendererState] = []
         }
-        let (tracks, _) = try parse(fixture("live-h264"))
+        let (tracks, samples) = try parse(fixture("live-h264"))
         let video = try #require(tracks.first { $0.kind == .video })
         let audio = try #require(tracks.first { $0.kind == .audio })
         let box = Box()
@@ -131,27 +131,91 @@ private final class MediaRendererBundleToken {}
         defer { renderer.stop() }
 
         renderer.reset(live: true, from: 0, ruler: false, generation: 1)
-        MediaQueue.media.sync { renderer.handle(.initialization(tracks)) }
         renderer.setVideoEnabled(true, epoch: 1)
         await waitUntil { box.states.contains { $0.videoEpoch == 1 } }
         let disabled = try #require(box.states.first { $0.videoEpoch == 1 })
         #expect(disabled.playbackStats == nil)
 
         renderer.setPlaybackStatsEnabled(true)
-        renderer.setVideoEnabled(true, epoch: 2)
-        await waitUntil { box.states.contains { $0.videoEpoch == 2 && $0.playbackStats != nil } }
-        let enabled = try #require(box.states.first { $0.videoEpoch == 2 && $0.playbackStats != nil }?.playbackStats)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(samples))
+        }
+        await waitUntil { box.states.contains { $0.playbackStats?.presentedPTS != nil } }
+        let enabled = try #require(box.states.first { $0.playbackStats?.presentedPTS != nil }?.playbackStats)
         #expect(enabled.mode == .live)
         #expect(enabled.videoCodec == video.codec)
         #expect(enabled.audioCodec == audio.codec)
         #expect(enabled.channels == audio.channels)
         #expect(enabled.sampleRate == audio.sampleRate)
+        #expect(enabled.audioState == .acceptingSamples)
+        #expect(enabled.buffered > 0)
 
+        // 時計を止める時点で、これからデコードする分を意図的に追加しておく。
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let offset = Int64(video.timescale) * 60
+        let future = FMP4Sample(
+            trackID: keyframe.trackID, kind: keyframe.kind,
+            dts: keyframe.dts + offset, pts: keyframe.pts + offset,
+            duration: keyframe.duration, isKeyframe: true, data: keyframe.data
+        )
+        MediaQueue.media.sync { renderer.handle(.samples([future])) }
+        renderer.pause(generation: 2)
+        await waitUntil { box.states.contains { $0.generation == 2 } }
+        let paused = try #require(box.states.first { $0.generation == 2 }?.playbackStats)
+        #expect(paused.rate == 0)
+        #expect(paused.presentedPTS == nil)
+        #expect(paused.audioState == .waiting)
+        #expect(paused.droppedVideoFrames > enabled.droppedVideoFrames)
+        #expect(paused.decodeQueueCount == 0)
+
+        // タイマーを止めたまま無効化しても、統計を消した状態がすぐ届く。
         renderer.setPlaybackStatsEnabled(false)
-        renderer.setVideoEnabled(true, epoch: 3)
-        await waitUntil { box.states.contains { $0.videoEpoch == 3 } }
-        let disabledAgain = try #require(box.states.first { $0.videoEpoch == 3 })
-        #expect(disabledAgain.playbackStats == nil)
+        await waitUntil { box.states.contains { $0.generation == 2 && $0.playbackStats == nil } }
+
+        renderer.reset(live: true, from: 0, ruler: false, generation: 3)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(samples))
+        }
+        await waitUntil { box.states.contains { $0.generation == 3 && $0.isPlaying } }
+        // 無効化後も、待ち行列にコマを積んで捨てる動作そのものは行う。
+        MediaQueue.media.sync {
+            renderer.handle(.samples([future]))
+            #expect(renderer.bufferedAhead > 50)
+        }
+        renderer.pause(generation: 4)
+        MediaQueue.media.sync {
+            #expect(renderer.lastDecodeSeconds == nil)
+            #expect(renderer.lastPresentedSeconds == nil)
+            #expect(renderer.decodeLagSkips == 0)
+            #expect(renderer.droppedVideoFrames == 0)
+        }
+    }
+
+    @Test func reportsVideoFormatFailureInPlaybackStats() async throws {
+        @MainActor final class Box {
+            var failure: RendererState?
+        }
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in
+                if state.message != nil { box.failure = state }
+            }
+        }
+        defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        let video = FMP4Track(
+            id: 1, kind: .video, timescale: 60000, codec: "unknown", config: Data(),
+            width: 1920, height: 1080, displayWidth: nil, pasp: nil, color: nil
+        )
+        MediaQueue.media.sync { renderer.handle(.initialization([video])) }
+        await waitUntil { box.failure != nil }
+        let failure = try #require(box.failure)
+        let text = try #require(failure.playbackStats?.displayText)
+        #expect(text.contains("映像の失敗"))
+        #expect(text.contains(try #require(failure.message)))
     }
 
     @Test func recordingEndStartsWithLessThanOneSecondAndReportsDrain() async throws {
@@ -323,6 +387,7 @@ private final class MediaRendererBundleToken {}
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
         renderer.reset(live: false, from: 0, ruler: true, generation: 1)
         // 2 秒まで送って再生を始める (キーフレームは 0.52 秒ごと)
         MediaQueue.media.sync {
@@ -349,6 +414,14 @@ private final class MediaRendererBundleToken {}
         await waitUntil { MediaQueue.media.sync { renderer.decodeLagSkips >= 1 } }
 
         #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } >= before)
+        await waitUntil { box.states.contains { ($0.playbackStats?.decodeLagSkips ?? 0) >= 1 } }
+        let delayed = try #require(box.states.first { ($0.playbackStats?.decodeLagSkips ?? 0) >= 1 }?.playbackStats)
+        let latestDelay = try #require(delayed.latestVideoDelay)
+        let maximumDelay = try #require(delayed.maxVideoDelay)
+        #expect(latestDelay > DecodeLag.tolerance)
+        #expect(maximumDelay >= latestDelay)
+        #expect(delayed.presentedPTS != nil)
+        #expect(delayed.droppedVideoFrames > 0)
         let skip = try #require(MediaQueue.media.sync { renderer.lastSkipSeconds })
         #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } < skip)
 
