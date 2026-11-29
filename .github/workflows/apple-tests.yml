@@ -16,8 +16,8 @@ jobs:
   ios-tests:
     name: ios-tests
     runs-on: xcode-27
-    # ステップの上限の合計 (15 + 8 + 15) に、前後の短いステップの分を足した長さ
-    timeout-minutes: 40
+    # ステップの上限の合計 (15 + 8 + 15) より長くし、ステップの上限で切れたあとも失敗時の xcresult のアップロードが走るようにする
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

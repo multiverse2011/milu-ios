@@ -68,7 +68,7 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         let suppressing = pip.now()
         // 1 回目は期限が過ぎた時刻で受け、その解除の予約がすぐ走るようにする
-        let expired = DispatchTime.now() - 1
+        let expired = DispatchTime.now() - 10
         pip.now = { expired }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.now = { suppressing }
@@ -125,7 +125,7 @@ struct PictureInPictureTests {
     /// スキップの最中に AVKit が送る「止める」は、抑止が明けたあとに閉じても止めない
     @Test func suppressedPauseExpiresWithSkipSuppression() async throws {
         let (pip, controller, source) = try make()
-        let expired = DispatchTime.now() - 1
+        let expired = DispatchTime.now() - 10
         pip.now = { expired }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
@@ -142,7 +142,7 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        let later = pip.now() + 1
+        let later = pip.now() + 10
         pip.now = { later }
         pip.pictureInPictureControllerDidStopPictureInPicture(controller)
         #expect(source.events == ["skip", "didChange(false)"])
@@ -156,7 +156,7 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        let later = pip.now() + 1
+        let later = pip.now() + 10
         pip.now = { later }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureControllerDidStopPictureInPicture(controller)
