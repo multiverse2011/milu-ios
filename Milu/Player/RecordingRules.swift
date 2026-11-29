@@ -21,7 +21,8 @@ enum RecordingRules {
 
     /// 「前のチャプター」の行き先。いまのチャプターの頭から 3 秒以上進んでいたらその頭、
     /// 3 秒未満なら 1 つ前のチャプターの頭 (1 つ前のチャプターが無ければ 0)。チャプターが無ければ `nil`。
-    /// `skipsCM` (CM 飛ばしがオン) のときは CM の区間を候補から除く (戻った先で CM 飛ばしに押し戻されないように)
+    /// `skipsCM` (CM 飛ばしがオン) のときは CM の区間を候補から除く (戻った先で CM 飛ばしに押し戻されないように)。
+    /// CM の中では手前の本編をいまのチャプターとして扱う
     nonisolated static func previousChapter(chapters: [Chapter], position: Double, skipsCM: Bool = false) -> Double? {
         guard !chapters.isEmpty else { return nil }
         let starts = chapters.filter { !skipsCM || !PlaybackRules.isCM($0) }.map(\.start).sorted()

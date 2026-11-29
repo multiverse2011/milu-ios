@@ -87,9 +87,12 @@ import Testing
         #expect(RecordingRules.previousChapter(chapters: chapters, position: 660, skipsCM: true) == 0)
         #expect(RecordingRules.previousChapter(chapters: chapters, position: 662.9, skipsCM: true) == 0)
         #expect(RecordingRules.previousChapter(chapters: chapters, position: 663, skipsCM: true) == 660)
+        // CM の中では手前の本編がいまのチャプター。CM の頭ではなく本編の頭へ
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 630, skipsCM: true) == 0)
         // オフ: CM の頭にも戻れる
         #expect(RecordingRules.previousChapter(chapters: chapters, position: 660, skipsCM: false) == 600)
         #expect(RecordingRules.previousChapter(chapters: chapters, position: 662.9, skipsCM: false) == 600)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 630, skipsCM: false) == 600)
     }
 
     @Test func chapterTitleAtPosition() {
