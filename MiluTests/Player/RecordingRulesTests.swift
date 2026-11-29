@@ -29,6 +29,72 @@ import Testing
         #expect(RecordingRules.nextChapter(chapters: [], position: 10) == nil)
     }
 
+    @Test func previousChapterGoesToTheCurrentHeadFirst() {
+        let chapters = [
+            Chapter(start: 0, end: 90, title: "オープニング"),
+            Chapter(start: 90, end: 1710, title: "本編"),
+            Chapter(start: 1710, end: 1800, title: "エンディング"),
+        ]
+        // 頭からちょうど 3 秒進んでいたら、いまのチャプターの頭
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 93) == 90)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 1000) == 90)
+        // 3 秒未満なら 1 つ前のチャプターの頭
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 92.9) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 1710) == 90)
+        // 境目のすぐ手前でも、頭にいるのと同じ行き先
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 1709.9) == 90)
+        // 最初のチャプターは頭 (0) へ
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 2) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 50) == 0)
+        #expect(RecordingRules.previousChapter(chapters: [], position: 10) == nil)
+    }
+
+    @Test func previousChapterOnOrBeforeTheFirstChapterGoesToZero() {
+        let chapters = [
+            Chapter(start: 10, end: 90, title: "本編"),
+            Chapter(start: 90, end: 180, title: "エンディング"),
+        ]
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 5) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 11) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 13) == 10)
+    }
+
+    @Test func previousChapterAcrossAGapAndUnsortedInput() {
+        // 区間と区間の隙間は、直前のチャプターの中にいる扱い
+        let gapped = [
+            Chapter(start: 0, end: 90, title: "オープニング"),
+            Chapter(start: 100, end: 1710, title: "本編"),
+        ]
+        #expect(RecordingRules.previousChapter(chapters: gapped, position: 95) == 0)
+        // 並びが逆でも同じ行き先
+        let descending = [
+            Chapter(start: 1710, end: 1800, title: "エンディング"),
+            Chapter(start: 90, end: 1710, title: "本編"),
+            Chapter(start: 0, end: 90, title: "オープニング"),
+        ]
+        #expect(RecordingRules.previousChapter(chapters: descending, position: 1711) == 90)
+        #expect(RecordingRules.previousChapter(chapters: descending, position: 1000) == 90)
+        #expect(RecordingRules.previousChapter(chapters: descending, position: 91) == 0)
+    }
+
+    @Test func previousChapterSkipsCMWhenCMSkipIsOn() {
+        let chapters = [
+            Chapter(start: 0, end: 600, title: "本編"),
+            Chapter(start: 600, end: 660, title: "CM"),
+            Chapter(start: 660, end: 1800, title: "本編"),
+        ]
+        // オン: CM の頭へ戻すと CM 飛ばしで押し戻されるので、その前の本編の頭へ
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 660, skipsCM: true) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 662.9, skipsCM: true) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 663, skipsCM: true) == 660)
+        // CM の中では手前の本編がいまのチャプター。CM の頭ではなく本編の頭へ
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 630, skipsCM: true) == 0)
+        // オフ: CM の頭にも戻れる
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 660, skipsCM: false) == 600)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 662.9, skipsCM: false) == 600)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 630, skipsCM: false) == 600)
+    }
+
     @Test func chapterTitleAtPosition() {
         let chapters = [
             Chapter(start: 0, end: 90, title: "オープニング"),

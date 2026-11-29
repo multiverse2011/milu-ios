@@ -84,6 +84,36 @@ import Testing
         #expect(message == "この denpa にはログイン方法が設定されていないため接続できません")
     }
 
+    /// 接続を捨てたら「ライブで観る」を持ち越さない。メインの画面が作り直されたとき、
+    /// ライブのタブが古い局を映さないようにする (#18)
+    @MainActor @Test func discardingConnectionClearsLiveWatch() async {
+        let transport = StubTransport { request in
+            reply(request, 200, "[]")
+        }
+        let (model, _) = makeModel(transport)
+        _ = await model.reconnect("http://127.0.0.1:3000")
+
+        // 401 からのペアリング
+        model.requestLiveWatch(serviceID: 10)
+        model.requirePairing(for: URL(string: "http://127.0.0.1:3000")!)
+        #expect(model.liveWatch == nil)
+        model.cancelPairing()
+
+        // 別の denpa へ繋ぎ直す
+        model.requestLiveWatch(serviceID: 10)
+        _ = await model.reconnect("http://127.0.0.1:3001")
+        #expect(model.liveWatch == nil)
+
+        // 同じ denpa へ繋ぎ直すだけなら残す (画面は作り直されない)
+        model.requestLiveWatch(serviceID: 10)
+        _ = await model.reconnect("http://127.0.0.1:3001")
+        #expect(model.liveWatch?.serviceID == 10)
+
+        // サーバーから外す
+        await model.signOut()
+        #expect(model.liveWatch == nil)
+    }
+
     @Test func late401AfterSignOutDoesNotRestoreServer() async {
         let gate = Box<CheckedContinuation<Void, Never>?>(nil)
         let started = Box(false)

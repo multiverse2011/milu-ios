@@ -194,7 +194,7 @@ enum PlaybackRules {
         position: Double,
         lastSkippedEnd: Double? = nil
     ) -> Double? {
-        for chapter in chapters where chapter.title == "CM" {
+        for chapter in chapters where isCM(chapter) {
             if chapter.start <= position && position < chapter.end {
                 if let lastSkippedEnd, chapter.end <= lastSkippedEnd { return nil }
                 return chapter.end
@@ -227,6 +227,11 @@ enum PlaybackRules {
             chapters: chapters, position: loadedUntil - margin, lastSkippedEnd: lastSkippedEnd
         ) else { return false }
         return loadedUntil < destination && cmSkipAllowed(destination: destination, position: position, duration: duration)
+    }
+
+    /// CM の区間か。CM 飛ばしと「前のチャプター」で同じ判定を使う
+    nonisolated static func isCM(_ chapter: Chapter) -> Bool {
+        chapter.title == "CM"
     }
 
     // MARK: 裏に回ったときの判断 (#32)
