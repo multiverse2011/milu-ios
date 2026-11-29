@@ -1,4 +1,3 @@
-import OSLog
 import SwiftUI
 
 /// tvOS の番組表 (TV-Guide)。上の段に 種別・日付、その下に局の行と格子。
@@ -61,8 +60,6 @@ private struct TVGuideBoard: View {
     let model: GuideModel
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private static let logger = Logger(subsystem: "com.ayushio.milu", category: "guide")
 
     /// 送りの動き。tvOS の焦点移動に近い短い easeOut
     private static let moveAnimation = Animation.easeOut(duration: 0.25)
@@ -800,12 +797,7 @@ private struct TVGuideBoard: View {
 
     /// 決定。焦点の列 (タップした列) の番組を開く
     private func open(column: Int, now: Date) {
-        // #20: 1 回目の決定でここへ来ているか、どの条件で止まったかを実機の Console で見分ける
-        let selection = self.selection(column: column, now: now)
-        Self.logger.info(
-            "open column=\(column) focus=\(String(describing: focus), privacy: .public) coverActive=\(isDetailCoverActive) hasSelection=\(selection != nil)"
-        )
-        guard !isDetailCoverActive, let selection else { return }
+        guard !isDetailCoverActive, let selection = selection(column: column, now: now) else { return }
         cursor = selection.cursor
         lastColumn = column
         liveWatchAtOpen = app.liveWatch
