@@ -399,8 +399,9 @@ private struct TVGuideBoard: View {
 
     /// 列ごとのフォーカスの的 (見た目は出さない)。格子を 1 つの的にすると tvOS からは隣の列が
     /// 見えず、左を押すと格子の外 (サイドバー) へ焦点が抜ける。的を列ごとに置けば格子の中で移る。
-    /// Button をやめた (tvOS 26/27 では Button に focusEffectDisabled を付けても格子を囲む縁が
-    /// 消えないため) ので、押せることと決定の動きはここで持つ。強調はマス側で描く
+    /// 決定は Button で受ける (`.onTapGesture` では 1 回目の決定が届かないことがあった、#20)。
+    /// 標準の style は focusEffectDisabled でも格子を囲む縁が消えないので、何も描かない
+    /// `FocusTargetButtonStyle` を当てる。強調はマス側で描く
     private func focusTargets(
         _ columns: [(column: Int, usable: Bool, label: String)], size: CGSize, now: Date, scrollX: Double
     ) -> some View {
@@ -408,21 +409,25 @@ private struct TVGuideBoard: View {
         return ZStack(alignment: .topLeading) {
             ForEach(columns, id: \.column) { column, usable, label in
                 if let range = GuideLayout.tvColumnFocusRange(column, scrollX: scrollX, visibleWidth: visibleWidth) {
-                    Color.clear
-                        .frame(width: range.upperBound - range.lowerBound, height: size.height)
-                        .contentShape(Rectangle())
+                    // 番組の無い列は決定しても開くものが無い。的は条件で付け分けず (作り直されて焦点が
+                    // 落ちる)、いつも置いて中で返す
+                    Button {
+                        guard usable else { return }
+                        open(column: column, now: now)
+                    } label: {
+                        Color.clear
+                            .frame(width: range.upperBound - range.lowerBound, height: size.height)
+                            .contentShape(Rectangle())
+                    }
+                        .buttonStyle(FocusTargetButtonStyle())
                         // 読み直しで番組が消えても、repairFocus が焦点を移すまで現在の的を保つ。
-                        // #20: 既定 (.automatic) は edit も含むので、決定の 1 回目がタップとして届くよう activate だけにする (実機で確認待ち)
-                        .focusable(usable || focus == .column(column), interactions: .activate)
+                        // Button は .focusable で外せないので、焦点に乗れるかは disabled で決める
+                        .disabled(!(usable || focus == .column(column)))
                         .focusEffectDisabled()
                         .focused($focus, equals: .column(column))
                         .onMoveCommand { move($0) }
-                        .modifier(FocusTap(enabled: usable) { open(column: column, now: now) })
                         // 列は、その列で選んでいる番組を読み上げる。
-                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(label)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { open(column: column, now: now) }
                         .accessibilityHidden(!usable)
                         .offset(x: timeWidth + range.lowerBound)
                         // 座標は補間済みの scrollX から求めている。
@@ -987,19 +992,10 @@ private struct GuideGridScroll<Content: View>: View, Animatable {
     }
 }
 
-/// 決定の当たり。番組の無い列は何もしない (決定しても開くものが無い)。
-/// 再生の面と同じく `.onTapGesture` で受ける (実機の決定で動いている書き方)。
-/// 当たりを条件で付け分けると、番組の有無が変わったときに的のビューが作り直されて
-/// 焦点が落ちるので、いつも付け、空列は中で返す
-private struct FocusTap: ViewModifier {
-    let enabled: Bool
-    let action: () -> Void
-
-    func body(content: Content) -> some View {
-        content.onTapGesture {
-            guard enabled else { return }
-            action()
-        }
+/// 列の的の Button。焦点の縁・拡大・押した見た目を出さない (強調はマス側で描く)
+private struct FocusTargetButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
 
