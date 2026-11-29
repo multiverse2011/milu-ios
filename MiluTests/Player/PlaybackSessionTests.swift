@@ -101,6 +101,63 @@ import Testing
         #expect(session.stop == nil)
     }
 
+    @Test func livePauseUpdatesStatsWithoutChangingTheLastCaptionTime() async {
+        let session = makeSession(startLoader: { _ in })
+        defer { session.close() }
+        session.setPlaybackStatsEnabled(true, source: UUID())
+        session.open(makeService(), liveCodecs: [.h264])
+        await waitUntil { session.rendererState.playbackStats != nil }
+        let stats = PlaybackStats(mode: .live, clock: 42, rate: 1, audioState: .acceptingSamples)
+        session.receive(RendererState(
+            isPlaying: true, timeline: 42, generation: session.generation, playbackStats: stats
+        ))
+
+        #expect(session.pause())
+        await waitUntil { session.rendererState.playbackStats?.rate == 0 }
+        #expect(session.phase == .paused)
+        #expect(session.rendererState.timeline == 42)
+        #expect(session.rendererState.playbackStats?.rate == 0)
+        #expect(session.rendererState.playbackStats?.audioState == .waiting)
+    }
+
+    @Test func keepsCollectingUntilBothLiveSurfacesReleaseTheirRequests() async {
+        let session = makeSession(startLoader: { _ in })
+        defer { session.close() }
+        session.open(makeService(), liveCodecs: [.h264])
+        let embedded = UUID()
+        let fullScreen = UUID()
+        session.setPlaybackStatsEnabled(true, source: embedded)
+        session.setPlaybackStatsEnabled(true, source: fullScreen)
+        await waitUntil { session.rendererState.playbackStats != nil }
+
+        session.setPlaybackStatsEnabled(false, source: embedded)
+        #expect(session.rendererState.playbackStats != nil)
+
+        session.setPlaybackStatsEnabled(false, source: fullScreen)
+        await waitUntil { session.rendererState.playbackStats == nil }
+    }
+
+    @Test func replacingLastPlaybackStatsSourcePreservesLiveStats() async {
+        let session = makeSession(startLoader: { _ in })
+        defer { session.close() }
+        session.open(makeService(), liveCodecs: [.h264])
+
+        let oldSource = UUID()
+        let newSource = UUID()
+        session.setPlaybackStatsEnabled(true, source: oldSource)
+        await waitUntil { session.rendererState.playbackStats != nil }
+        #expect(session.pause())
+        await waitUntil { session.rendererState.playbackStats?.generation == session.generation }
+        let stats = PlaybackStats(mode: .live, clock: 42, droppedVideoFrames: 7)
+        session.receive(RendererState(generation: session.generation, playbackStats: stats, playbackStatsOnly: true))
+
+        session.setPlaybackStatsEnabled(false, source: oldSource)
+        session.setPlaybackStatsEnabled(true, source: newSource)
+        #expect(session.rendererState.playbackStats?.droppedVideoFrames == 7)
+        await settle()
+        #expect(session.rendererState.playbackStats?.droppedVideoFrames == 7)
+    }
+
     @Test func nowPlayingUpdatesAndRemoteCommandsPauseAndResumeLive() {
         let backend = SpyNowPlayingBackend()
         let nowPlaying = NowPlayingController(backend: backend)

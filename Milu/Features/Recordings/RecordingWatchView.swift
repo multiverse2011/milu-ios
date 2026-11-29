@@ -252,6 +252,7 @@ struct RecordingWatchView: View {
                             }
                         }
                 )
+                .overlay { PlaybackStatsOverlay(session: session) }
             if session.showReconnect {
                 ReconnectOverlay()
             }

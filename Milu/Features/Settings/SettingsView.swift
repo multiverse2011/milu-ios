@@ -36,6 +36,8 @@ struct SettingsView: View {
                 }
             }
 
+            PlaybackStatsSettings()
+
             Section {
                 LabeledContent("バージョン", value: AppInfo.version)
                 NavigationLink("ライセンス") {

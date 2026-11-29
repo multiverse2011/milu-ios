@@ -58,6 +58,7 @@ final class PlaybackSession {
     private let devicePlayable: [OfferCodec]
     private var playable: [OfferCodec]
     private var policy: LivePlaybackPolicy
+    private let playbackStatsCollection = PlaybackStatsCollection()
     private var renderer: MediaRenderer?
     private var loader: StreamLoader?
     private var captionSource: CaptionSource?
@@ -120,12 +121,21 @@ final class PlaybackSession {
         self.press.now = clock
     }
 
+    func setPlaybackStatsEnabled(_ enabled: Bool, source: UUID) {
+        playbackStatsCollection.setEnabled(enabled, source: source) { [weak self] collects in
+            guard let self else { return }
+            if !collects { rendererState.playbackStats = nil }
+            renderer?.setPlaybackStatsEnabled(collects)
+        }
+    }
+
     /// 画面の `onAppear` で 1 度だけ。レンダラをここで作る (MainActor の init)
     func setUp() {
         guard renderer == nil else { return }
         let created = MediaRenderer(displayLayer: displayLayer) { [weak self] state in
             Task { @MainActor in self?.receive(state) }
         }
+        if playbackStatsCollection.isEnabled { created.setPlaybackStatsEnabled(true) }
         created.setVideoEnabled(!inBackground, epoch: videoEpoch)
         renderer = created
         // ライブはタイムシフトが無いので、窓にスキップを出さない (D17)
@@ -409,7 +419,7 @@ final class PlaybackSession {
         captionSource?.stop()
         captionSource = nil
         // 止めた絵に最後の字幕を残す (止めている間は新しい 1 枚が来ない)
-        renderer?.pause()
+        renderer?.pause(generation: generation)
         UIApplication.shared.isIdleTimerDisabled = false
         publishNowPlaying(isPlaying: false)
         pictureInPicture?.invalidatePlaybackState()
@@ -506,7 +516,7 @@ final class PlaybackSession {
         rung = nil
         captionQueue = []
         shownCaptionTime = nil
-        renderer?.reset(live: true, from: 0, ruler: false, generation: generation)
+        renderer?.reset(live: true, from: 0, ruler: false, generation: generation, loader: loader)
         self.loader = loader
     }
 
@@ -642,8 +652,15 @@ final class PlaybackSession {
 
     /// テストからも呼ぶ (古い世代の「映った」で待ちを消さないこと)
     func receive(_ state: RendererState) {
-        guard !closed, stop == nil, phase != .paused, state.generation == generation else { return }
-        rendererState = state
+        guard !closed, stop == nil, state.generation == generation else { return }
+        if state.playbackStatsOnly {
+            if playbackStatsCollection.isEnabled { rendererState.playbackStats = state.playbackStats }
+            return
+        }
+        guard phase != .paused else { return }
+        var current = state
+        if !playbackStatsCollection.isEnabled { current.playbackStats = nil }
+        rendererState = current
         let now = Date()
         // 映像の形式が決まったら、テレビのモードを映像に合わせる (3.3・Apple TV)
         DisplayMode.apply(format: state.format, frameRate: state.frameRate)

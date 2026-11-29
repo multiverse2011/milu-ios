@@ -117,6 +117,208 @@ private final class MediaRendererBundleToken {}
         #expect(abs(state.frameRate - expected) < 0.01, "frameRate=\(state.frameRate) expected=\(expected)")
     }
 
+    @Test func sendsPlaybackStatsOnlyWhenEnabled() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let audio = try #require(tracks.first { $0.kind == .audio })
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        renderer.setVideoEnabled(true, epoch: 1)
+        await waitUntil { box.states.contains { $0.videoEpoch == 1 } }
+        let disabled = try #require(box.states.first { $0.videoEpoch == 1 })
+        #expect(disabled.playbackStats == nil)
+
+        renderer.setPlaybackStatsEnabled(true)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(samples))
+        }
+        await waitUntil { box.states.contains { $0.playbackStats?.presentedPTS != nil } }
+        let enabled = try #require(box.states.first { $0.playbackStats?.presentedPTS != nil }?.playbackStats)
+        #expect(enabled.mode == .live)
+        #expect(enabled.videoCodec == video.codec)
+        #expect(enabled.audioCodec == audio.codec)
+        #expect(enabled.channels == audio.channels)
+        #expect(enabled.sampleRate == audio.sampleRate)
+        #expect(enabled.audioState != .failed)
+        #expect(enabled.audioState != .waiting)
+        #expect(enabled.buffered > 0)
+        #expect(enabled.decodeQueueCount > 0)
+
+        // 時計を止める時点で、これからデコードする分を意図的に追加しておく。
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let offset = Int64(video.timescale) * 60
+        let future = FMP4Sample(
+            trackID: keyframe.trackID, kind: keyframe.kind,
+            dts: keyframe.dts + offset, pts: keyframe.pts + offset,
+            duration: keyframe.duration, isKeyframe: true, data: keyframe.data
+        )
+        MediaQueue.media.sync { renderer.handle(.samples([future])) }
+        renderer.pause(generation: 2)
+        await waitUntil { box.states.contains { $0.generation == 2 } }
+        let paused = try #require(box.states.first { $0.generation == 2 }?.playbackStats)
+        #expect(paused.rate == 0)
+        #expect(paused.presentedPTS == nil)
+        #expect(paused.audioState == .waiting)
+        #expect(paused.droppedVideoFrames > enabled.droppedVideoFrames)
+        #expect(paused.decodeQueueCount == 0)
+
+        // タイマーを止めたまま無効化しても、統計を消した状態がすぐ届く。
+        renderer.setPlaybackStatsEnabled(false)
+        await waitUntil { box.states.contains { $0.generation == 2 && $0.playbackStats == nil } }
+    }
+
+    @Test func pauseReportsFinalReceivedBytesAfterTheSessionReleasesItsLoader() async throws {
+        @MainActor final class PausedState {
+            var paused: RendererState?
+        }
+        let data = try fixture("live-h264")
+        let server = try OneShotHTTPServer(headers: ["Content-Type": "video/mp4"], body: data, bodyDelay: 0)
+        defer { server.stop() }
+        let finished = Box(false)
+        var loader: StreamLoader? = StreamLoader(url: server.url, mode: .live, pace: { 0 })
+        loader?.onFinish = { _ in finished.value = true }
+
+        let box = PausedState()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            guard state.generation == 2, state.playbackStatsOnly else { return }
+            Task { @MainActor in box.paused = state }
+        }
+        defer { renderer.stop() }
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1, loader: loader)
+        loader?.start()
+        await waitUntil { MediaQueue.media.sync { finished.value } }
+        loader?.cancel()
+        loader = nil
+        MediaQueue.media.sync {}
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.pause(generation: 2)
+        await waitUntil { box.paused != nil }
+        #expect(box.paused?.playbackStats?.receivedBytes == Int64(data.count))
+    }
+
+    @Test func countsDiscardedVideoWhileLiveWaitsForAKeyframe() async throws {
+        @MainActor final class State {
+            var awaitingKeyframe = false
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let audio = try #require(samples.first { $0.kind == .audio })
+        let state = State()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { update in
+            guard update.playbackStats?.awaitingKeyframe == true else { return }
+            Task { @MainActor in state.awaitingKeyframe = true }
+        }
+        defer { renderer.stop() }
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        let first = videoFrame(keyframe, at: 0, timescale: video.timescale)
+        let ahead = videoFrame(keyframe, at: 20, timescale: video.timescale)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples([audio, first, ahead]))
+        }
+        await waitUntil { state.awaitingKeyframe }
+        try #require(state.awaitingKeyframe)
+
+        let nonKeyframe = videoFrame(keyframe, at: 20.25, timescale: video.timescale, isKeyframe: false)
+        MediaQueue.media.sync {
+            let before = renderer.droppedVideoFrames
+            renderer.handle(.samples([nonKeyframe, audio, nonKeyframe]))
+            #expect(renderer.droppedVideoFrames == before + 2)
+        }
+    }
+
+    @Test func countsNonKeyframesDiscardedAfterDecodeRestart() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let sample = try #require(samples.first { $0.trackID == video.id && !$0.isKeyframe })
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.restartDecodeAtKeyframe(after: 0)
+            renderer.handle(.samples([sample]))
+            #expect(renderer.droppedVideoFrames == 1)
+        }
+    }
+
+    @Test func countsBufferedReplayFramesDiscardedByTrimAndStreamGap() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        renderer.setVideoEnabled(false, epoch: 1)
+        // 最初の非キーフレームで、再生開始前の時計を 0.75 秒に置く。
+        let initial = videoFrame(keyframe, at: 0.75, timescale: video.timescale, isKeyframe: false)
+        let first = videoFrame(keyframe, at: 0, timescale: video.timescale)
+        let middle = videoFrame(keyframe, at: 0.25, timescale: video.timescale, isKeyframe: false)
+        let latest = videoFrame(keyframe, at: 0.5, timescale: video.timescale)
+        let afterGap = videoFrame(keyframe, at: 2, timescale: video.timescale)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.handle(.samples([initial, first, middle]))
+            let before = renderer.droppedVideoFrames
+            // 時計より前のキーフレームが届き、その手前の 2 コマが控えから外れる。
+            renderer.handle(.samples([latest]))
+            #expect(renderer.droppedVideoFrames == before + 2)
+            // 媒体が飛ぶと、控えに残っていたキーフレームも捨てる。
+            renderer.handle(.samples([afterGap]))
+            #expect(renderer.droppedVideoFrames == before + 3)
+        }
+    }
+
+    private func videoFrame(
+        _ sample: FMP4Sample, at time: Double, timescale: UInt32, isKeyframe: Bool = true
+    ) -> FMP4Sample {
+        let timestamp = Int64(time * Double(timescale))
+        return FMP4Sample(
+            trackID: sample.trackID, kind: .video, dts: timestamp, pts: timestamp,
+            duration: sample.duration, isKeyframe: isKeyframe, data: sample.data
+        )
+    }
+
+    @Test func reportsVideoFormatFailureInPlaybackStats() async throws {
+        @MainActor final class Box {
+            var failure: RendererState?
+        }
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in
+                if state.message != nil { box.failure = state }
+            }
+        }
+        defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        let video = FMP4Track(
+            id: 1, kind: .video, timescale: 60000, codec: "unknown", config: Data(),
+            width: 1920, height: 1080, displayWidth: nil, pasp: nil, color: nil
+        )
+        MediaQueue.media.sync { renderer.handle(.initialization([video])) }
+        await waitUntil { box.failure != nil }
+        let failure = try #require(box.failure)
+        let text = try #require(failure.playbackStats?.displayText)
+        #expect(text.contains("映像の失敗"))
+        #expect(text.contains(try #require(failure.message)))
+    }
+
     @Test func recordingEndStartsWithLessThanOneSecondAndReportsDrain() async throws {
         @MainActor final class Box {
             var states: [RendererState] = []
@@ -218,7 +420,7 @@ private final class MediaRendererBundleToken {}
         let feed = videoSamples.prefix { seconds($0, video) < start + 0.8 }
         let lastFed = seconds(try #require(feed.last), video)
 
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { _ in }
         defer { renderer.stop() }
         renderer.reset(live: true, from: 0, ruler: false, generation: 1)
         MediaQueue.media.sync {
@@ -250,7 +452,7 @@ private final class MediaRendererBundleToken {}
         let start = seconds(first, video)
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.latest = state }
         }
         defer { renderer.stop() }
@@ -282,10 +484,11 @@ private final class MediaRendererBundleToken {}
         let videoSamples = samples.filter { $0.trackID == video.id }
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
         renderer.reset(live: false, from: 0, ruler: true, generation: 1)
         // 2 秒まで送って再生を始める (キーフレームは 0.52 秒ごと)
         MediaQueue.media.sync {
@@ -312,6 +515,14 @@ private final class MediaRendererBundleToken {}
         await waitUntil { MediaQueue.media.sync { renderer.decodeLagSkips >= 1 } }
 
         #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } >= before)
+        await waitUntil { box.states.contains { ($0.playbackStats?.decodeLagSkips ?? 0) >= 1 } }
+        let delayed = try #require(box.states.first { ($0.playbackStats?.decodeLagSkips ?? 0) >= 1 }?.playbackStats)
+        let latestDelay = try #require(delayed.latestVideoDelay)
+        let maximumDelay = try #require(delayed.maxVideoDelay)
+        #expect(latestDelay > DecodeLag.tolerance)
+        #expect(maximumDelay >= latestDelay)
+        #expect(delayed.presentedPTS != nil)
+        #expect(delayed.droppedVideoFrames > 0)
         let skip = try #require(MediaQueue.media.sync { renderer.lastSkipSeconds })
         #expect(MediaQueue.media.sync { renderer.lastPresentedSeconds ?? 0 } < skip)
 
@@ -347,6 +558,38 @@ private final class MediaRendererBundleToken {}
         #expect(MediaRenderer.dropsAtRestart(isSync: false, seconds: 9.9, now: 10))
     }
 
+    @Test func restartCountsTheFramesDroppedFromTheDecodeQueue() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+
+        func frame(at time: Double, isKeyframe: Bool) -> FMP4Sample {
+            let timestamp = Int64(time * Double(video.timescale))
+            return FMP4Sample(
+                trackID: video.id, kind: .video, dts: timestamp, pts: timestamp,
+                duration: keyframe.duration, isKeyframe: isKeyframe, data: keyframe.data
+            )
+        }
+
+        // 始まる前の時計は 0 秒。0.5 秒より先の 3 コマは列に残る。
+        let queued = [
+            frame(at: 0, isKeyframe: true),
+            frame(at: 0.6, isKeyframe: true),
+            frame(at: 0.75, isKeyframe: false),
+            frame(at: 0.9, isKeyframe: true)
+        ]
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.handle(.samples(queued))
+            renderer.restartDecodeAtKeyframe(after: 0.7)
+            #expect(renderer.droppedVideoFrames == 2)
+        }
+    }
+
     /// 開き直すと前のコマを捨て、新しい位置から映し始める
     @Test func resetFlushesAndStartsPresentingFromNewPosition() async throws {
         @MainActor final class Box {
@@ -357,7 +600,7 @@ private final class MediaRendererBundleToken {}
         let from = 1.5
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
@@ -404,7 +647,7 @@ private final class MediaRendererBundleToken {}
         #expect(after.first { $0.kind == .video }?.isKeyframe == true)
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
@@ -454,7 +697,7 @@ private final class MediaRendererBundleToken {}
         }
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }

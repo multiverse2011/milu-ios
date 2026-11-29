@@ -136,6 +136,7 @@ struct TVLivePlayerView: View {
                         overlay: captionImage(session),
                         overlayOffset: -captionLift(session: session, height: proxy.size.height)
                     )
+                    .overlay { PlaybackStatsOverlay(session: session) }
                 }
             }
         }

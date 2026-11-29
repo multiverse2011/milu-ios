@@ -81,6 +81,7 @@ final class RecordingSession {
     private var policy: RecordingPlaybackPolicy
     private var playback: Playback?
     private var offer: Offer?
+    private let playbackStatsCollection = PlaybackStatsCollection()
     private var renderer: MediaRenderer?
     private var loader: StreamLoader?
     private var chaptersSubscription: AppModel.Subscription?
@@ -644,11 +645,20 @@ final class RecordingSession {
 
     // MARK: - 開く・繋ぎ直す
 
+    func setPlaybackStatsEnabled(_ enabled: Bool, source: UUID) {
+        playbackStatsCollection.setEnabled(enabled, source: source) { [weak self] collects in
+            guard let self else { return }
+            if !collects { rendererState.playbackStats = nil }
+            renderer?.setPlaybackStatsEnabled(collects)
+        }
+    }
+
     private func setUpRenderer() {
         guard renderer == nil else { return }
         let created = MediaRenderer(displayLayer: displayLayer) { [weak self] state in
             Task { @MainActor in self?.receive(state) }
         }
+        if playbackStatsCollection.isEnabled { created.setPlaybackStatsEnabled(true) }
         created.setVideoEnabled(!inBackground, epoch: videoEpoch)
         renderer = created
         // 録画は長さと位置を返すので、窓にスキップを出す (#48)
@@ -801,7 +811,7 @@ final class RecordingSession {
         rendererState = RendererState()
         // 追っかけは開き直した位置からレイヤの時計が 0 で始まる。録画の stream は PTS がそのまま位置 (#48)
         pictureInPictureAnchor = isChase ? from : 0
-        renderer?.reset(live: false, from: from, ruler: !isChase, generation: generation)
+        renderer?.reset(live: false, from: from, ruler: !isChase, generation: generation, loader: loader)
         rebuildCaptions()
         Self.logger.info("\(self.isChase ? "chase" : "recording") stream from=\(from, privacy: .public)")
         self.loader = loader
@@ -1067,7 +1077,13 @@ final class RecordingSession {
     /// テストからも呼ぶ (閉じたあとの遅れた状態で「観た」を送らないこと)
     func receive(_ state: RendererState) {
         guard !closed, stop == nil, !finished, state.generation == generation else { return }
-        rendererState = state
+        if state.playbackStatsOnly {
+            if playbackStatsCollection.isEnabled { rendererState.playbackStats = state.playbackStats }
+            return
+        }
+        var current = state
+        if !playbackStatsCollection.isEnabled { current.playbackStats = nil }
+        rendererState = current
         let now = Date()
         // 映像の形式が決まったら、テレビのモードを映像に合わせる (3.3・Apple TV)
         DisplayMode.apply(format: state.format, frameRate: state.frameRate)

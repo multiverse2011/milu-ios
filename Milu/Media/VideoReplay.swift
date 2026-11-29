@@ -5,29 +5,33 @@ nonisolated enum VideoReplay {
     static let maxSamples = 3600
     static let maxRetries = 3
 
-    /// 裏に入ってから最初に届いたキーフレーム以降だけを貯める。
+    /// 裏に入ってから最初に届いたキーフレーム以降だけを貯め、控えから間引いた個数を返す。
+    @discardableResult
     nonisolated static func append(
         _ sample: FMP4Sample,
         to buffer: inout [FMP4Sample],
         now: Double,
         maxSamples: Int = maxSamples,
         seconds: (FMP4Sample) -> Double?
-    ) {
-        guard sample.isKeyframe || !buffer.isEmpty else { return }
+    ) -> Int {
+        guard sample.isKeyframe || !buffer.isEmpty else { return 0 }
         buffer.append(sample)
         if sample.isKeyframe || buffer.count > maxSamples {
-            trim(&buffer, now: now, maxSamples: maxSamples, seconds: seconds)
+            return trim(&buffer, now: now, maxSamples: maxSamples, seconds: seconds)
         }
+        return 0
     }
 
     /// `now` 以前の最後のキーフレームより前を捨て、上限を超えたら末尾のキーフレームより前 (無ければ全部) を捨てる。
+    /// 控えから捨てた個数を返す。
     nonisolated static func trim(
         _ buffer: inout [FMP4Sample],
         now: Double,
         maxSamples: Int = maxSamples,
         seconds: (FMP4Sample) -> Double?
-    ) {
-        guard !buffer.isEmpty else { return }
+    ) -> Int {
+        let originalCount = buffer.count
+        guard originalCount > 0 else { return 0 }
         var keepFrom: Int?
         for (index, sample) in buffer.enumerated() where sample.isKeyframe {
             if let t = seconds(sample), t <= now {
@@ -44,6 +48,7 @@ nonisolated enum VideoReplay {
                 buffer.removeAll()
             }
         }
+        return originalCount - buffer.count
     }
 
     /// `now` を埋められる流し直し開始キーフレームの位置。`now` 以前の最後のキーフレームを返し、無ければ `nil`。

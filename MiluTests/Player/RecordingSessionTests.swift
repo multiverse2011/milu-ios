@@ -72,6 +72,26 @@ import Testing
         #expect(!session.finished)
     }
 
+    @Test func replacingLastPlaybackStatsSourcePreservesRecordingStats() async throws {
+        let session = RecordingSession(
+            baseURL: DemoServer.url, token: nil, recording: try makeRecording(), playable: [.h264], app: nil
+        )
+        let oldSource = UUID()
+        let newSource = UUID()
+        session.setPlaybackStatsEnabled(true, source: oldSource)
+        let stats = PlaybackStats(mode: .recording, clock: 42, droppedVideoFrames: 7)
+        session.receive(RendererState(generation: session.generation, playbackStats: stats, playbackStatsOnly: true))
+
+        session.setPlaybackStatsEnabled(false, source: oldSource)
+        session.setPlaybackStatsEnabled(true, source: newSource)
+        #expect(session.rendererState.playbackStats?.droppedVideoFrames == 7)
+        await settle()
+        #expect(session.rendererState.playbackStats?.droppedVideoFrames == 7)
+
+        session.setPlaybackStatsEnabled(false, source: newSource)
+        await waitUntil { session.rendererState.playbackStats == nil }
+    }
+
     /// 決定・再生/一時停止ボタンと Now Playing の toggle が両方届いても、1 度だけ切り替わる
     @Test func togglePlayCommandIgnoresTheSamePressTwice() async throws {
         let clock = Box(DispatchTime.now())

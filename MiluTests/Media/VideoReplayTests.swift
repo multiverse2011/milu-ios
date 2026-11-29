@@ -33,7 +33,8 @@ import Testing
         #expect(buffer[0].pts == 2)
 
         // now が 15 を過ぎたら trim で前の GOP (pts=2..10) を捨てる
-        VideoReplay.trim(&buffer, now: 16, seconds: seconds)
+        let dropped = VideoReplay.trim(&buffer, now: 16, seconds: seconds)
+        #expect(dropped == 3)
         #expect(buffer.map(\.pts) == [15])
         #expect(VideoReplay.startIndex(in: buffer, now: 16, seconds: seconds) == 0)
     }
