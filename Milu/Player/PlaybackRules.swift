@@ -203,6 +203,21 @@ enum PlaybackRules {
         return nil
     }
 
+    /// 先読みを止めるか (#22)。読み込み位置 `loadedUntil` が、これから CM 飛ばしで捨てる区間に `margin` 秒以上入っていれば止める。
+    /// 飛ばさない CM (飛ばし済み・録画の終わりの CM) では止めない。`margin` は、溜まりが尽きる前に再生位置が CM に入って飛ばしが効くための余裕
+    nonisolated static func shouldPausePrefetch(
+        chapters: [Chapter],
+        loadedUntil: Double,
+        lastSkippedEnd: Double?,
+        duration: Double,
+        margin: Double = 2
+    ) -> Bool {
+        guard let destination = cmSkipDestination(
+            chapters: chapters, position: loadedUntil - margin, lastSkippedEnd: lastSkippedEnd
+        ) else { return false }
+        return loadedUntil < destination && destination < duration - 0.3
+    }
+
     // MARK: 裏に回ったときの判断 (#32)
 
     nonisolated enum AppPhase: Equatable, Sendable {

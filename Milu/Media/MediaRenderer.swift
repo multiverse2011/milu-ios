@@ -305,6 +305,9 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         return max(0, lastVideoEnd - now)
     }
 
+    /// どこまで映像を読んだか (標本の時刻)。録画の CM で先読みを止める判断に使う (#22)
+    var bufferedEnd: Double { lastVideoEnd }
+
     // MARK: - 標本を渡す
 
     func handle(_ event: FMP4Event) {

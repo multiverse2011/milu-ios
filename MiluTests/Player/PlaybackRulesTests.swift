@@ -195,6 +195,31 @@ struct PlaybackRulesTests {
         #expect(PlaybackRules.cmSkipDestination(chapters: [Chapter(start: 0, end: 100, title: "本編")], position: 50) == nil)
     }
 
+    @Test func shouldPausePrefetchInsideCommercial() {
+        func pause(_ loaded: Double, lastSkippedEnd: Double? = nil, duration: Double = 1790.5) -> Bool {
+            PlaybackRules.shouldPausePrefetch(
+                chapters: chapters, loadedUntil: loaded, lastSkippedEnd: lastSkippedEnd, duration: duration
+            )
+        }
+        // 本編を読んでいる間は止めない
+        #expect(!pause(600))
+        // CM に入ってすぐは、余裕 (2 秒) のぶんまで読む
+        #expect(!pause(613))
+        #expect(pause(614.4))
+        #expect(pause(700))
+        // CM 明けまで読んだら止めない
+        #expect(!pause(702.4))
+        #expect(!pause(703))
+        // 飛ばし済みの CM では止めない
+        #expect(!pause(650, lastSkippedEnd: 702.4))
+        // 録画の終わりの CM は飛ばさないので止めない
+        #expect(!pause(650, duration: 702.5))
+        // CM が無い録画では止めない
+        #expect(!PlaybackRules.shouldPausePrefetch(
+            chapters: [Chapter(start: 0, end: 100, title: "本編")], loadedUntil: 50, lastSkippedEnd: nil, duration: 100
+        ))
+    }
+
     // MARK: 裏に回ったときの判断 (#32)
 
     @Test func shouldCloseLiveOnBackgroundOnlyWhenNotPlaying() {
