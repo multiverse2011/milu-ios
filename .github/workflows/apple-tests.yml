@@ -41,8 +41,21 @@ jobs:
             -resultBundlePath DerivedData/results/Milu-iOS.xcresult \
             -enableCodeCoverage YES \
             CODE_SIGN_IDENTITY=-
+      # iPad のシミュレータが起動しないまま、ジョブの 25 分を待ちきらないようにする (#15)。
+      # 1 回 180 秒で区切り、起動しなければ 1 回だけ起動し直す。perl の alarm は macOS に標準である時間切れの手段
+      - name: Boot iPad simulator
+        timeout-minutes: 8
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -Ic 'import json, sys; print(next(d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"] == "iPad Air 11-inch (M4)"))')
+          boot() { perl -e 'alarm shift; exec @ARGV' 180 xcrun simctl bootstatus "$udid" -b; }
+          if ! boot; then
+            echo "::warning::iPad のシミュレータ ($udid) が 180 秒で起動しないので、起動し直す"
+            perl -e 'alarm shift; exec @ARGV' 60 xcrun simctl shutdown "$udid" || true
+            boot || { echo "::error::iPad のシミュレータ ($udid) が起動し直しても 180 秒で起動しない"; exit 1; }
+          fi
       # iPhone のシミュレータは PiP を使えず、PiP のテストが飛ばされるので、iPad で走らせる
       - name: Run PiP tests on iPad
+        timeout-minutes: 10
         run: |
           xcodebuild test -project Milu.xcodeproj -scheme Milu \
             -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M4)' \

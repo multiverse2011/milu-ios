@@ -32,6 +32,10 @@ struct PictureInPictureTests {
         let source = SpySource()
         let layer = AVSampleBufferDisplayLayer()
         let pip = try #require(PictureInPicture(displayLayer: layer, source: source, linear: linear))
+        // 抑止の期限を実時間で切らさない。ランナーが止まっても抑止は続き、期限切れはテストが時刻を動かして作る (#15)。
+        // shortcut: 解除の予約は実時間の asyncAfter なので、1 時間先の期限の予約はテストの間には走らない。予約まで差し替えるならスケジューラを注入する
+        let suppressing = DispatchTime.now() + 3600
+        pip.now = { suppressing }
         let controller = AVPictureInPictureController(
             contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: pip)
         )
@@ -45,7 +49,8 @@ struct PictureInPictureTests {
         pip.pictureInPictureController(controller, setPlaying: false)
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        try await Task.sleep(for: .milliseconds(800))
+        // 遅らせた「止める」(0.15 秒) が来ないことを見る
+        try await Task.sleep(for: .milliseconds(400))
         #expect(source.skips == [10])
         #expect(source.playing.isEmpty)
     }
@@ -54,19 +59,24 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         pip.pictureInPictureController(controller, setPlaying: false)
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
-        try await Task.sleep(for: .milliseconds(800))
+        try await Task.sleep(for: .milliseconds(400))
         #expect(source.playing.isEmpty)
     }
 
     /// 1 回目の解除が 2 回目の抑止を解かないこと
     @Test func consecutiveSkipsKeepSuppressingFromTheLastOne() async throws {
         let (pip, controller, source) = try make()
+        let suppressing = pip.now()
+        // 1 回目は期限が過ぎた時刻で受け、その解除の予約がすぐ走るようにする
+        let expired = DispatchTime.now() - 1
+        pip.now = { expired }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
-        try await Task.sleep(for: .milliseconds(400))
+        pip.now = { suppressing }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
-        try await Task.sleep(for: .milliseconds(150))
+        // 1 回目の解除の予約を走らせる
+        try await Task.sleep(for: .milliseconds(100))
         pip.pictureInPictureController(controller, setPlaying: false)
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .milliseconds(400))
         #expect(source.skips == [10, 10])
         #expect(source.playing.isEmpty)
     }
@@ -75,6 +85,11 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         pip.pictureInPictureController(controller, setPlaying: false)
         try await Task.sleep(for: .milliseconds(400))
+        // 遅いランナーでは 0.15 秒の遅らせが 400ms に収まらないことがあるので、届くまで待つ
+        let limit = ContinuousClock.now + .seconds(5)
+        while source.playing.isEmpty, ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(source.playing == [false])
         pip.pictureInPictureController(controller, setPlaying: true)
         #expect(source.playing == [false, true])
@@ -113,9 +128,13 @@ struct PictureInPictureTests {
     /// スキップの最中に AVKit が送る「止める」は、抑止が明けたあとに閉じても止めない
     @Test func suppressedPauseExpiresWithSkipSuppression() async throws {
         let (pip, controller, source) = try make()
+        let expired = DispatchTime.now() - 1
+        pip.now = { expired }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        try await Task.sleep(for: .milliseconds(800))
+        // 期限 (過去) を過ぎた今に戻し、解除の予約を走らせる
+        pip.now = { .now() }
+        try await Task.sleep(for: .milliseconds(100))
         pip.pictureInPictureControllerDidStopPictureInPicture(controller)
         #expect(source.events == ["skip", "didChange(false)"])
     }
@@ -125,7 +144,8 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        pip.now = { .now() + 1 }
+        let later = pip.now() + 1
+        pip.now = { later }
         pip.pictureInPictureControllerDidStopPictureInPicture(controller)
         #expect(source.events == ["skip", "didChange(false)"])
         // 作ってすぐ AVKit の窓を解放するとテストのプロセスが落ちるので、待機が終わるまで生かしておく
@@ -138,7 +158,8 @@ struct PictureInPictureTests {
         let (pip, controller, source) = try make()
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        pip.now = { .now() + 1 }
+        let later = pip.now() + 1
+        pip.now = { later }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureControllerDidStopPictureInPicture(controller)
         #expect(source.events == ["skip", "skip", "didChange(false)"])
