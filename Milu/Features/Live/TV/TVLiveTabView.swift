@@ -6,10 +6,13 @@ import SwiftUI
 struct TVLiveTabView: View {
     /// ライブのタブが選ばれているか。見えていないライブは開かない (3.5)
     let isSelected: Bool
+    /// タブに入ったとき、一覧を挟まず前回の局を映すか (録画タブの「ライブへ」。#18)
+    var opensPlayback = false
 
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model = LiveModel()
+    /// 「ライブ」に入ったら局の一覧から始める (#18)
+    @State private var model = LiveModel(opensOnEntry: false)
     /// 再生の画面を出しているか。再生を閉じている間は局の一覧 (タブの根) を出す
     @State private var showsPlayer = false
     /// cover が画面に出ているか。閉じアニメーションの間はまだ true (cover の onAppear で立て、onDismiss で下ろす)
@@ -84,8 +87,9 @@ struct TVLiveTabView: View {
             Text(model.recordAlert ?? "")
         }
         // タブの出入りとアプリの前後を iPhone と同じくまとめて見る (#32)
-        .onChange(of: isSelected) { _, selected in
-            model.setTabSelected(selected)
+        // 選ばれた状態で初めて出たときも拾う (録画タブの「ライブへ」を取りこぼさない)
+        .onChange(of: isSelected, initial: true) { _, selected in
+            model.setTabSelected(selected, opensPlayback: opensPlayback)
         }
         .onChange(of: LifecycleState(isSelected: isSelected, phase: scenePhase), initial: true) { _, state in
             model.handleLifecycle(

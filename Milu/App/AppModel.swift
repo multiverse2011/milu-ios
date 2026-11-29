@@ -196,6 +196,8 @@ final class AppModel {
         self.server = nil
         phase = .idle
         failure = nil
+        // メインの画面ごと作り直されるので、「ライブで観る」を持ち越さない (#18)
+        liveWatch = nil
         tokens.delete(for: url)
         defaults.removeObject(forKey: Self.serverKey)
         if wasDemo {
@@ -313,6 +315,10 @@ final class AppModel {
         if wasDemo, !nextDemo {
             clearDemoState()
         }
+        // 別の denpa ならメインの画面が作り直されるので、前の局の「ライブで観る」を持ち越さない (#18)
+        if server?.url != connection.url {
+            liveWatch = nil
+        }
         server = connection
         phase = .connected
         failure = nil
@@ -329,6 +335,8 @@ final class AppModel {
     private func startPairing(_ connection: ServerConnection) {
         // 古いモデルの遅れた応答が新しいペアリングを乗っ取らないよう、差し替える前に必ず止める
         pairing?.cancel()
+        // ペアリングの画面へ移ってメインの画面が消えるので、「ライブで観る」を持ち越さない (#18)
+        liveWatch = nil
         let model = PairingModel(serverURL: connection.url, transport: transport) { [weak self] paired in
             guard let self, self.pairing != nil else { return }
             self.paired(paired)
