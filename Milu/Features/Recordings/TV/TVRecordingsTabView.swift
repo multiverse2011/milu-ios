@@ -90,19 +90,20 @@ struct TVRecordingsTabView: View {
     }
 
     private var list: some View {
-        // hero は焦点の録画の情報なので上の帯に置き、下の行へ移っても上に残す (#19)。
-        // ScrollView は画面いっぱいのままにして、焦点のカードの浮き上がりと影を hero の下の縁で切らない。
-        // 帯の高さは安全領域になるので、焦点で送るときもカードは hero の下に合わせられる想定（実機で確認）。
-        // 上へ流れた行は縁の効果 (.hard) で hero の裏に透けないようにする
-        ScrollView(.vertical) {
-            listRows
-        }
-        .scrollEdgeEffectStyle(.hard, for: .top)
-        .safeAreaBar(edge: .top, alignment: .leading, spacing: 34) {
+        // hero は焦点の録画の情報なので縦のスクロールの外に置き、下の行へ移っても上に残す (#19)
+        VStack(alignment: .leading, spacing: 34) {
             heroBlock
                 .padding(.trailing, 40)
-                .padding(.top, 56)
+            ScrollView(.vertical) {
+                listRows
+            }
+            // 焦点のカードはスクロールの上端に合わせて送られ、浮き上がりと影がその縁で切れる。
+            // 縁だけを hero との間 (34) の中へ 30 上げる。hero の字の下端 (余白 6 を含め 40 上) には届かない。
+            // safeAreaBar の帯は、tvOS が送り先に安全領域を使わず、実機でカードが帯に潜ったのでやめた
+            .scrollClipDisabled()
+            .mask { Rectangle().padding(.top, -30) }
         }
+        .padding(.top, 56)
     }
 
     private var listRows: some View {
