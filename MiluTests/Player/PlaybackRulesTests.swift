@@ -196,9 +196,13 @@ struct PlaybackRulesTests {
     }
 
     @Test func shouldPausePrefetchInsideCommercial() {
-        func pause(_ loaded: Double, lastSkippedEnd: Double? = nil, duration: Double = 1790.5) -> Bool {
+        func pause(
+            _ loaded: Double, position: Double = 590, started: Bool = true,
+            lastSkippedEnd: Double? = nil, duration: Double = 1790.5
+        ) -> Bool {
             PlaybackRules.shouldPausePrefetch(
-                chapters: chapters, loadedUntil: loaded, lastSkippedEnd: lastSkippedEnd, duration: duration
+                chapters: chapters, loadedUntil: loaded, position: position, started: started,
+                lastSkippedEnd: lastSkippedEnd, duration: duration
             )
         }
         // 本編を読んでいる間は止めない
@@ -216,8 +220,16 @@ struct PlaybackRulesTests {
         #expect(!pause(650, duration: 702.5))
         // CM が無い録画では止めない
         #expect(!PlaybackRules.shouldPausePrefetch(
-            chapters: [Chapter(start: 0, end: 100, title: "本編")], loadedUntil: 50, lastSkippedEnd: nil, duration: 100
+            chapters: [Chapter(start: 0, end: 100, title: "本編")], loadedUntil: 50, position: 20, started: true,
+            lastSkippedEnd: nil, duration: 100
         ))
+        // 再生が始まる前 (CM の中から開いたときなど) は止めない。止めると最初のコマまで溜まらない
+        #expect(!pause(650, position: 640, started: false))
+        // 再生位置が CM の中でも、飛ばしが効く位置なら止める
+        #expect(pause(650, position: 640))
+        // 再生位置が CM 明けの手前 0.5 秒を切った・越えたときは飛ばしが効かないので止めない
+        #expect(!pause(700, position: 702))
+        #expect(!pause(700, position: 702.4))
     }
 
     // MARK: 裏に回ったときの判断 (#32)

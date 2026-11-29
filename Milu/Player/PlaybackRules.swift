@@ -203,19 +203,30 @@ enum PlaybackRules {
         return nil
     }
 
+    /// CM 明け `destination` へ飛ばしてよいか。CM 明けまで 0.5 秒を切った位置と、録画の終わりの CM では飛ばさない。
+    /// 飛ばしの判定と、先読みを止める判定 (#22) で共有する
+    nonisolated static func cmSkipAllowed(destination: Double, position: Double, duration: Double) -> Bool {
+        destination - position > 0.5 && destination < duration - 0.3
+    }
+
     /// 先読みを止めるか (#22)。読み込み位置 `loadedUntil` が、これから CM 飛ばしで捨てる区間に `margin` 秒以上入っていれば止める。
-    /// 飛ばさない CM (飛ばし済み・録画の終わりの CM) では止めない。`margin` は、溜まりが尽きる前に再生位置が CM に入って飛ばしが効くための余裕
+    /// 再生が始まる前 (`started == false`) は止めない (CM の中から開いたとき、最初のコマまで溜まらなくなる)。
+    /// 飛ばさない CM (飛ばし済み・録画の終わり・再生位置が CM 明けの手前 0.5 秒を切った) でも止めない。
+    /// `margin` 2 秒は、再生が始まっている前提での余裕: 判定は 0.5 秒ごとで、溜まりが尽きる前に再生位置が CM に入って
+    /// 飛ばしが効けばよい。再生が始まるのに要る溜まり 1 秒 (`MediaRenderer.startIfReady`) より多く残す
     nonisolated static func shouldPausePrefetch(
         chapters: [Chapter],
         loadedUntil: Double,
+        position: Double,
+        started: Bool,
         lastSkippedEnd: Double?,
         duration: Double,
         margin: Double = 2
     ) -> Bool {
-        guard let destination = cmSkipDestination(
+        guard started, let destination = cmSkipDestination(
             chapters: chapters, position: loadedUntil - margin, lastSkippedEnd: lastSkippedEnd
         ) else { return false }
-        return loadedUntil < destination && destination < duration - 0.3
+        return loadedUntil < destination && cmSkipAllowed(destination: destination, position: position, duration: duration)
     }
 
     // MARK: 裏に回ったときの判断 (#32)

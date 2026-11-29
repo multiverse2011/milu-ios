@@ -632,7 +632,8 @@ final class RecordingSession {
         var duration: Double
     }
 
-    /// 追っかけと CM 飛ばしがオフのときは止めない。オフにすれば、次の判断で溜まりが減っていれば読み直す
+    /// 追っかけと CM 飛ばしがオフのときは止めない。オフにしても、CM のぶん余計に止めなくなるだけで、
+    /// 読み直すのは StreamLoader のいつもの条件 (溜まりが 20 秒を切ったとき)
     private func updatePrefetchCM() {
         let state = !isChase && cmSkipEnabled
             ? PrefetchCM(chapters: chapters, lastSkippedEnd: lastCmSkipDestination, duration: duration)
@@ -842,6 +843,7 @@ final class RecordingSession {
             if let cm = prefetchCM.withLock({ $0 }),
                PlaybackRules.shouldPausePrefetch(
                    chapters: cm.chapters, loadedUntil: renderer.bufferedEnd,
+                   position: renderer.clockSeconds, started: renderer.hasStarted,
                    lastSkippedEnd: cm.lastSkippedEnd, duration: cm.duration
                ) {
                 return .infinity
@@ -1226,7 +1228,7 @@ final class RecordingSession {
            let destination = PlaybackRules.cmSkipDestination(
                chapters: chapters, position: position, lastSkippedEnd: lastCmSkipDestination
            ),
-           destination - position > 0.5, destination < duration - 0.3 {
+           PlaybackRules.cmSkipAllowed(destination: destination, position: position, duration: duration) {
             seek(to: destination, skippingCommercial: true)
             return
         }
