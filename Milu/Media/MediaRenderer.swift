@@ -309,7 +309,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     /// media の列で読む。`from` より手前の、復号のためだけに渡す標本 (キーフレームから `from` まで) も含む
     var bufferedEnd: Double { lastVideoEnd }
 
-    /// 時計が動き出したか (最初のコマを出せるだけ溜まったか)。media の列で読む
+    /// 時計が動き出したか (最初のコマを出せるだけ溜まったか)。media の列で読む。
+    /// stop 後は true のまま。新しい接続は reset を通ってから読む前提
     var hasStarted: Bool { started }
 
     // MARK: - 標本を渡す

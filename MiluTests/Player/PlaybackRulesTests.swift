@@ -230,6 +230,7 @@ struct PlaybackRulesTests {
         // 再生位置が CM 明けの手前 0.5 秒を切った・越えたときは飛ばしが効かないので止めない
         #expect(!pause(700, position: 702))
         #expect(!pause(700, position: 702.4))
+        #expect(!pause(700, position: 703))
     }
 
     // MARK: 裏に回ったときの判断 (#32)
