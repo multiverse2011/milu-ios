@@ -29,6 +29,36 @@ import Testing
         #expect(RecordingRules.nextChapter(chapters: [], position: 10) == nil)
     }
 
+    @Test func previousChapterGoesToTheCurrentHeadFirst() {
+        let chapters = [
+            Chapter(start: 0, end: 90, title: "オープニング"),
+            Chapter(start: 90, end: 1710, title: "本編"),
+            Chapter(start: 1710, end: 1800, title: "エンディング"),
+        ]
+        // 頭からちょうど 3 秒進んでいたら、いまのチャプターの頭
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 93) == 90)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 1000) == 90)
+        // 3 秒未満なら 1 つ前のチャプターの頭
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 92.9) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 1710) == 90)
+        // 頭のすぐ手前 (キーフレームの都合で少し前に着いた) でも、頭にいるのと同じ行き先
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 1709.9) == 90)
+        // 最初のチャプターは頭 (0) へ
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 2) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 50) == 0)
+        #expect(RecordingRules.previousChapter(chapters: [], position: 10) == nil)
+    }
+
+    @Test func previousChapterBeforeTheFirstChapterGoesToZero() {
+        let chapters = [
+            Chapter(start: 10, end: 90, title: "本編"),
+            Chapter(start: 90, end: 180, title: "エンディング"),
+        ]
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 5) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 11) == 0)
+        #expect(RecordingRules.previousChapter(chapters: chapters, position: 13) == 10)
+    }
+
     @Test func chapterTitleAtPosition() {
         let chapters = [
             Chapter(start: 0, end: 90, title: "オープニング"),

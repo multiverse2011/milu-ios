@@ -19,6 +19,16 @@ enum RecordingRules {
         chapters.map(\.start).filter { $0 > position + 0.5 }.min()
     }
 
+    /// 「前のチャプター」の行き先。いまのチャプターの頭から 3 秒以上進んでいたらその頭、
+    /// 3 秒未満なら 1 つ前のチャプターの頭 (最初のチャプターや先頭より前なら 0)。チャプターが無ければ `nil`
+    nonisolated static func previousChapter(chapters: [Chapter], position: Double) -> Double? {
+        guard !chapters.isEmpty else { return nil }
+        let starts = chapters.map(\.start).sorted()
+        guard let current = starts.last(where: { $0 <= position }) else { return 0 }
+        if position - current >= 3 { return current }
+        return starts.last { $0 < current } ?? 0
+    }
+
     /// いまの位置があるチャプターの題 (TV-Player の左下の「本編」)。
     /// どの区間にも入っていないとき (区間の隙間・最後の区間のあと) は直前のチャプターの題。先頭より前なら `nil`
     nonisolated static func chapterTitle(chapters: [Chapter], position: Double) -> String? {

@@ -32,7 +32,7 @@ struct TVRecordingPlayerView: View {
     /// 操作の列のフォーカスの的。選択肢が多いものは項目ごとの 1 つのメニュー、
     /// オン/オフだけのものは切り替えボタンに当てる
     private enum Control: Hashable {
-        case playPause, nextChapter, latest, speed, quality, captions, cmSkip, audio
+        case playPause, previousChapter, nextChapter, latest, speed, quality, captions, cmSkip, audio
     }
 
     var body: some View {
@@ -336,33 +336,41 @@ struct TVRecordingPlayerView: View {
     }
 
     private var pillRow: some View {
-        // ボタンが 7 個並ぶ場合に備え、間を 12 に詰める。
-        HStack(spacing: 12) {
-            // 動かす (選ばない) ものはボタンのまま
-            pill(session.isPlaying ? "一時停止" : "再生", tag: .playPause) {
-                session.togglePlayCommand()
-            }
-
-            if session.isChase {
-                pill("最新", tag: .latest) {
-                    session.jumpToLatest()
+        // 8 個並ぶと 1728pt (1920 − 左右 96) に収まらない (ja で約 2080pt) ので、焦点に合わせて横へ送る
+        ScrollView(.horizontal) {
+            HStack(spacing: 12) {
+                // 動かす (選ばない) ものはボタンのまま
+                pill(session.isPlaying ? "一時停止" : "再生", tag: .playPause) {
+                    session.togglePlayCommand()
                 }
-            } else if !session.chapters.isEmpty {
-                pill("次のチャプター", tag: .nextChapter) {
-                    if let next = RecordingRules.nextChapter(chapters: session.chapters, position: session.position) {
-                        session.seek(to: next)
+
+                if session.isChase {
+                    pill("最新", tag: .latest) {
+                        session.jumpToLatest()
+                    }
+                } else if !session.chapters.isEmpty {
+                    pill("前のチャプター", tag: .previousChapter) {
+                        if let previous = RecordingRules.previousChapter(chapters: session.chapters, position: session.position) {
+                            session.seek(to: previous)
+                        }
+                    }
+                    pill("次のチャプター", tag: .nextChapter) {
+                        if let next = RecordingRules.nextChapter(chapters: session.chapters, position: session.position) {
+                            session.seek(to: next)
+                        }
                     }
                 }
-            }
 
-            // 選択肢が多いものは項目ごとのメニュー、オン/オフだけのものは切り替えボタン
-            speedMenu
-            qualityMenu
-            captionsButton
-            cmSkipButton
-            audioMenu
+                // 選択肢が多いものは項目ごとのメニュー、オン/オフだけのものは切り替えボタン
+                speedMenu
+                qualityMenu
+                captionsButton
+                cmSkipButton
+                audioMenu
+            }
+            .controlSize(.large)
         }
-        .controlSize(.large)
+        .scrollClipDisabled()
         .focusSection()
     }
 
