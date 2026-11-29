@@ -407,7 +407,8 @@ private struct TVGuideBoard: View {
                         .frame(width: range.upperBound - range.lowerBound, height: size.height)
                         .contentShape(Rectangle())
                         // 読み直しで番組が消えても、repairFocus が焦点を移すまで現在の的を保つ。
-                        .focusable(usable || focus == .column(column))
+                        // #20: 既定 (.automatic) は edit も含むので、決定の 1 回目がタップとして届くよう activate だけにする (実機で確認待ち)
+                        .focusable(usable || focus == .column(column), interactions: .activate)
                         .focusEffectDisabled()
                         .focused($focus, equals: .column(column))
                         .onMoveCommand { move($0) }
