@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// tvOS の録画のタブ (TV-Recordings・TV-RecordingsEmpty)。上に焦点の当たっている録画の大きな情報と背景、
-/// 下に日付ごとのカードの列。決定の長押しでメニューを出し、「詳細」で詳細 (TV-RecordingDetail)。
+/// tvOS の録画のタブ (TV-Recordings・TV-RecordingsEmpty)。上に焦点の当たっている録画の大きな情報を固定し、
+/// その下で日付ごとのカードの列を縦にスクロールする。決定の長押しでメニューを出し、「詳細」で詳細 (TV-RecordingDetail)。
 struct TVRecordingsTabView: View {
     /// 録画がまだ無いときの「ライブへ」
     var onGoLive: () -> Void = {}
@@ -90,30 +90,38 @@ struct TVRecordingsTabView: View {
     }
 
     private var list: some View {
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 34) {
-                heroBlock
-                ForEach(model.sections, id: \.date) { section in
-                    VStack(alignment: .leading, spacing: 16) {
-                        dateHeading(section.date)
-                        ScrollView(.horizontal) {
-                            LazyHStack(alignment: .top, spacing: 48) {
-                                ForEach(section.entries) { recording in
-                                    card(recording)
-                                }
+        // hero は焦点の録画の情報なので縦のスクロールの外に置き、下の行へ移っても上に残す (#19)
+        VStack(alignment: .leading, spacing: 34) {
+            heroBlock
+                .padding(.trailing, 40)
+            ScrollView(.vertical) {
+                listRows
+            }
+        }
+        .padding(.top, 56)
+    }
+
+    private var listRows: some View {
+        VStack(alignment: .leading, spacing: 34) {
+            ForEach(model.sections, id: \.date) { section in
+                VStack(alignment: .leading, spacing: 16) {
+                    dateHeading(section.date)
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 48) {
+                            ForEach(section.entries) { recording in
+                                card(recording)
                             }
-                            .padding(.vertical, 16)
-                            .padding(.horizontal, 4)
                         }
-                        .scrollClipDisabled()
+                        .padding(.vertical, 16)
+                        .padding(.horizontal, 4)
                     }
+                    .scrollClipDisabled()
                 }
             }
-            // 左の余白は TabView(.sidebarAdaptable) の安全領域に任せる
-            .padding(.trailing, 40)
-            .padding(.top, 56)
-            .padding(.bottom, 60)
         }
+        // 左の余白は TabView(.sidebarAdaptable) の安全領域に任せる
+        .padding(.trailing, 40)
+        .padding(.bottom, 60)
     }
 
     /// 焦点の当たっている録画の大きな情報 (絵の上のほう)
