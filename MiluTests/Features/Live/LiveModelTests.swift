@@ -339,6 +339,57 @@ import Testing
         model.stop()
     }
 
+    /// tvOS はタブに入ると局の一覧から始め、前回の局を勝手に開かない。
+    /// 番組表の「ライブで観る」と録画タブの「ライブへ」は一覧を挟まず開く (#18)
+    @Test func listFirstOnEntryOpensOnlyWhenAsked() async {
+        // デモの配信は実際に映して重いので、スタブの一覧を使う (時間に敏感なほかのテストを揺らさない)
+        let (app, defaults) = makeApp(makeServicesTransport())
+        let model = LiveModel(
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            opensOnEntry: false
+        )
+
+        // サイドバーの「ライブ」: 一覧だけ出す
+        model.setTabSelected(true)
+        await model.start(app)
+        #expect(model.load == .ready)
+        #expect(model.current != nil)
+        #expect(!model.isPlaybackOpen)
+        // 一覧の更新でも開かない
+        await model.reload()
+        #expect(!model.isPlaybackOpen)
+
+        // 局を選んで初めて開く
+        model.openPlayback(model.services[0])
+        #expect(model.isPlaybackOpen)
+        model.closePlayback()
+
+        // 入り直しても一覧から
+        model.setTabSelected(false)
+        model.handleLifecycle(isSelected: false, appPhase: .active, app: app)
+        model.setTabSelected(true)
+        await model.start(app)
+        #expect(!model.isPlaybackOpen)
+
+        // 録画タブの「ライブへ」: 前回の局を直接開く
+        model.setTabSelected(false)
+        model.handleLifecycle(isSelected: false, appPhase: .active, app: app)
+        model.setTabSelected(true, opensPlayback: true)
+        await model.start(app)
+        #expect(model.isPlaybackOpen)
+
+        // 番組表の「ライブで観る」: 止まっている間に届いても、入ると開く
+        model.setTabSelected(false)
+        model.handleLifecycle(isSelected: false, appPhase: .active, app: app)
+        model.watch(serviceID: 20)
+        model.setTabSelected(true)
+        await model.start(app)
+        #expect(model.isPlaybackOpen)
+        #expect(model.current?.id == 20)
+        model.stop()
+    }
+
     /// 止まっている間に「ライブで観る」が届いても、start してから 1 回だけ開き、説明も埋まる (#72)
     @Test func watchWhileStoppedWaitsForStart() async {
         let (app, defaults) = makeApp(StubTransport { reply($0, 200, "{}") }, serverURL: DemoServer.url)
