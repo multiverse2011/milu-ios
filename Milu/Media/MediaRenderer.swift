@@ -26,6 +26,7 @@ nonisolated struct RendererState: Sendable {
     var format: CMFormatDescription?
     /// 映像のコマ数 (標本の長さから)。0 なら分からない
     var frameRate: Double = 0
+    var playbackStats: PlaybackStats?
 }
 
 /// `AVSampleBufferRenderSynchronizer` に映像と音声のレンダラを付け、標本を渡す (3.2・D11)。
@@ -89,21 +90,40 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     /// いまの時計 (秒)。始まる前は始める位置。pump とテストで使う
     var clockSeconds: Double { started ? synchronizer.currentTime().seconds : (startAt ?? 0) }
 
-    // テストからの観察口。`media` の列で読む。挙動には関わらない。
-    // `lastDecodeSeconds` と `lastPresentedSeconds` は `flushVideo` で消え、ほかは開き直しても残る
-    /// デコードに回した最後のコマのデコードの時刻 (DTS。無ければ表示の時刻) (秒)
-    private(set) var lastDecodeSeconds: Double?
-    /// 表示の層へ渡した最後のコマの表示の時刻 (秒)
-    private(set) var lastPresentedSeconds: Double?
-    /// 層に渡したコマのうち、時計より最も遅れていたものの遅れ (秒)。再生中だけ数える
-    private(set) var maxPresentedLag = 0.0
-    /// 遅れで次のキーフレームへ飛んだ回数
-    private(set) var decodeLagSkips = 0
-    /// 遅れで飛んだときの時計 (秒)
-    private(set) var lastSkipSeconds: Double?
+    /// 統計を出している間だけ media の列で集める。テストは画面に送らず映像の時刻だけ見る。
+    private struct VideoTiming {
+        var lastDecodeSeconds: Double?
+        var lastPresentedSeconds: Double?
+        var maxPresentedLag = 0.0
+        var decodeLagSkips = 0
+        var lastSkipSeconds: Double?
+        var lateFramesDropped = 0
+    }
+
+    private let observeVideoTiming: Bool
+    private var videoTiming: VideoTiming?
+    private var collectsPlaybackStats = false
+    private var statsAudioTrackID: UInt32?
+    private var statsAudioState: PlaybackStats.AudioState = .waiting
+    private weak var streamLoader: StreamLoader?
+    private var lastStatsReport = Date.distantPast
+    private var playbackStats: PlaybackStats?
+
+    // テストからの観察口。media の列で読む。
+    var lastDecodeSeconds: Double? { videoTiming?.lastDecodeSeconds }
+    var lastPresentedSeconds: Double? { videoTiming?.lastPresentedSeconds }
+    var maxPresentedLag: Double { videoTiming?.maxPresentedLag ?? 0 }
+    var decodeLagSkips: Int { videoTiming?.decodeLagSkips ?? 0 }
+    var lastSkipSeconds: Double? { videoTiming?.lastSkipSeconds }
 
     @MainActor
-    init(displayLayer: AVSampleBufferDisplayLayer, onState: @escaping @Sendable (RendererState) -> Void) {
+    init(
+        displayLayer: AVSampleBufferDisplayLayer,
+        observeVideoTiming: Bool = false,
+        onState: @escaping @Sendable (RendererState) -> Void
+    ) {
+        self.observeVideoTiming = observeVideoTiming
+        self.videoTiming = observeVideoTiming ? VideoTiming() : nil
         self.displayLayer = displayLayer
         self.onState = onState
         // 画面の層とレンダラの結び付けは MainActor で。以後の receiver の使用は media の列だけ
@@ -128,11 +148,32 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         pumpTimer?.cancel()
     }
 
+    func setPlaybackStatsEnabled(_ enabled: Bool) {
+        MediaQueue.media.async { [self] in
+            guard collectsPlaybackStats != enabled else { return }
+            collectsPlaybackStats = enabled
+            videoTiming = enabled || observeVideoTiming ? VideoTiming() : nil
+            resetPlaybackStats()
+        }
+    }
+
+    private func resetPlaybackStats() {
+        playbackStats = nil
+        lastStatsReport = .distantPast
+        statsAudioTrackID = nil
+        statsAudioState = .waiting
+    }
+
     /// 開くものを切り替える。前の映像と音声を捨てて、時刻と形式を読み直す
-    func reset(live: Bool, from: Double, ruler: Bool, generation: Int) {
+    func reset(live: Bool, from: Double, ruler: Bool, generation: Int, loader: StreamLoader? = nil) {
         MediaQueue.media.async { [self] in
             self.generation = generation
+            streamLoader = loader
             stopTimers()
+            if collectsPlaybackStats {
+                videoTiming = VideoTiming()
+                resetPlaybackStats()
+            }
             flushVideo()
             audioReceiver?.flush()
             synchronizer.setRate(0, time: .zero)
@@ -294,7 +335,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             guard !audioFailed, !awaitingKeyframe, !beforeFrom else { return }
             if let audioSkipBefore, seconds < audioSkipBefore - 0.001 { return }
             guard let buffer = makeSampleBuffer(sample, format: format) else { return }
-            enqueueAudio(buffer)
+            enqueueAudio(buffer, trackID: track.id)
             return
         }
 
@@ -444,8 +485,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         let limit = clockSeconds + Self.decodeAhead
         while let next = decodeQueue.first, Self.decodeTime(next) <= limit {
             decodeQueue.removeFirst()
-            let time = Self.decodeTime(next)
-            lastDecodeSeconds = time
+            videoTiming?.lastDecodeSeconds = Self.decodeTime(next)
             decoder.decode(next, display: !Self.flag(next, kCMSampleAttachmentKey_DoNotDisplay))
         }
     }
@@ -454,28 +494,33 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private func present(_ frame: sending CMSampleBuffer) {
         guard !stopped, videoEnabled, let videoReceiver else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(frame).seconds
-        // 層へ渡す時点の遅れ。再生中だけ数える
-        var lag: Double?
+        var clock: Double?
         if started, synchronizer.rate > 0 {
             let now = synchronizer.currentTime().seconds
-            lag = now - pts
+            clock = now
             switch decodeLag.frame(pts: pts, now: now) {
             case .show:
                 break
             case .drop:
+                videoTiming?.lateFramesDropped += 1
                 return
             case .skipToKeyframe:
                 Self.logger.info("video behind by \(now - pts, privacy: .public)s: skip to next keyframe")
-                decodeLagSkips += 1
-                lastSkipSeconds = now
+                videoTiming?.lateFramesDropped += 1
+                videoTiming?.decodeLagSkips += 1
+                videoTiming?.lastSkipSeconds = now
                 restartDecodeAtKeyframe(after: now)
                 return
             }
         }
         switch videoReceiver.enqueueImmediately(CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: frame)) {
         case .enqueued:
-            lastPresentedSeconds = pts
-            if let lag { maxPresentedLag = max(maxPresentedLag, lag) }
+            if var timing = videoTiming {
+                timing.lastPresentedSeconds = pts
+                // 層へ渡す時点の遅れ。再生中だけ数える
+                if let clock { timing.maxPresentedLag = max(timing.maxPresentedLag, clock - pts) }
+                videoTiming = timing
+            }
         case .cancelledDueToFlush:
             break
         case .enqueuedWithDecodeFailures(let errors):
@@ -532,8 +577,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         decodeQueue.removeAll()
         decodeLag.reset()
         videoReceiver?.flush()
-        lastDecodeSeconds = nil
-        lastPresentedSeconds = nil
+        videoTiming?.lastDecodeSeconds = nil
+        videoTiming?.lastPresentedSeconds = nil
     }
 
     private static func decodeTime(_ buffer: CMSampleBuffer) -> Double {
@@ -546,12 +591,16 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         (CMGetAttachment(buffer, key: key, attachmentModeOut: nil) as? Bool) == true
     }
 
-    private func enqueueAudio(_ buffer: sending CMSampleBuffer) {
+    private func enqueueAudio(_ buffer: sending CMSampleBuffer, trackID: UInt32) {
         guard let audioReceiver else { return }
         switch audioReceiver.enqueueImmediately(CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: buffer)) {
         case .enqueued:
-            break
+            if collectsPlaybackStats {
+                statsAudioTrackID = trackID
+                statsAudioState = .acceptingSamples
+            }
         case .enqueuedWithSuggestedFlush:
+            if collectsPlaybackStats { statsAudioState = .flushRequested }
             // 出力の構成が変わった。溜めた音を捨てて続ける
             audioReceiver.flush()
         case .cancelledDueToFlush:
@@ -644,12 +693,18 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         } else {
             position = current
         }
+        let video = tracks.values.first { $0.kind == .video }
+        let buffered = max(0, lastVideoEnd - current)
+        if collectsPlaybackStats, now.timeIntervalSince(lastStatsReport) >= 0.5, let timing = videoTiming {
+            lastStatsReport = now
+            playbackStats = makePlaybackStats(clock: current, buffered: buffered, video: video, timing: timing)
+        }
         onState(RendererState(
             isPlaying: started,
-            codec: tracks.values.first(where: { $0.kind == .video })?.codec ?? "",
+            codec: video?.codec ?? "",
             position: position,
             timeline: current,
-            buffered: max(0, lastVideoEnd - current),
+            buffered: buffered,
             recordingEndDrained: drainingRecordingEnd && (!started || current >= lastVideoEnd),
             message: message,
             videoFailed: videoFailed,
@@ -657,8 +712,38 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             videoEpoch: videoEpoch,
             videoGap: gap,
             format: videoFormat,
-            frameRate: videoFrameRate
+            frameRate: videoFrameRate,
+            playbackStats: playbackStats
         ))
+    }
+
+    private func makePlaybackStats(clock: Double, buffered: Double, video: FMP4Track?, timing: VideoTiming) -> PlaybackStats {
+        let audio = statsAudioTrackID.flatMap { tracks[$0] } ?? tracks.values.first { $0.kind == .audio }
+        let mode: PlaybackStats.Mode = live ? .live : (ruler ? .recording : .chase)
+        return PlaybackStats(
+            mode: mode,
+            clock: clock,
+            presentedPTS: timing.lastPresentedSeconds,
+            maxPresentedLag: timing.maxPresentedLag,
+            decodeLagSkips: timing.decodeLagSkips,
+            lastSkipTime: timing.lastSkipSeconds,
+            lateFramesDropped: timing.lateFramesDropped,
+            buffered: buffered,
+            rate: Double(synchronizer.rate),
+            awaitingKeyframe: awaitingKeyframe,
+            videoCodec: video?.codec,
+            width: video?.width ?? 0,
+            height: video?.height ?? 0,
+            frameRate: videoFrameRate,
+            decodeQueueCount: decodeQueue.count,
+            audioCodec: audio?.codec,
+            channels: audio?.channels ?? 0,
+            sampleRate: audio?.sampleRate ?? 0,
+            audioState: audioFailed ? .failed : statsAudioState,
+            receivedBytes: streamLoader?.receivedBytes,
+            generation: generation,
+            videoEpoch: videoEpoch
+        )
     }
 
     private func activateAudio() {

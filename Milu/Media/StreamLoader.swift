@@ -59,6 +59,12 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
     private var responseCodec: String?
     private var responseRung: String?
 
+    /// 統計の更新時だけ media の列で読む。デモと HTTP 接続が終わったあとは値がない。
+    var receivedBytes: Int64? {
+        guard statusCode == 200, let task else { return nil }
+        return task.countOfBytesReceived
+    }
+
     /// テストで、閉じられていないかを確かめる
     var isCancelled: Bool { MediaQueue.media.sync { cancelled } }
 

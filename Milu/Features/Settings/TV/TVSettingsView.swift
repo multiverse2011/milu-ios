@@ -16,6 +16,8 @@ struct TVSettingsView: View {
                 }
             }
 
+            PlaybackStatsSettings()
+
             Section("このアプリについて") {
                 LabeledContent(String(localized: "バージョン"), value: AppInfo.version)
                 NavigationLink(String(localized: "ライセンス")) {

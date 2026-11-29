@@ -58,6 +58,7 @@ final class PlaybackSession {
     private let devicePlayable: [OfferCodec]
     private var playable: [OfferCodec]
     private var policy: LivePlaybackPolicy
+    @ObservationIgnored private var playbackStatsEnabled = false
     private var renderer: MediaRenderer?
     private var loader: StreamLoader?
     private var captionSource: CaptionSource?
@@ -120,12 +121,19 @@ final class PlaybackSession {
         self.press.now = clock
     }
 
+    func setPlaybackStatsEnabled(_ enabled: Bool) {
+        guard playbackStatsEnabled != enabled else { return }
+        playbackStatsEnabled = enabled
+        renderer?.setPlaybackStatsEnabled(enabled)
+    }
+
     /// 画面の `onAppear` で 1 度だけ。レンダラをここで作る (MainActor の init)
     func setUp() {
         guard renderer == nil else { return }
         let created = MediaRenderer(displayLayer: displayLayer) { [weak self] state in
             Task { @MainActor in self?.receive(state) }
         }
+        if playbackStatsEnabled { created.setPlaybackStatsEnabled(true) }
         created.setVideoEnabled(!inBackground, epoch: videoEpoch)
         renderer = created
         // ライブはタイムシフトが無いので、窓にスキップを出さない (D17)
@@ -506,7 +514,7 @@ final class PlaybackSession {
         rung = nil
         captionQueue = []
         shownCaptionTime = nil
-        renderer?.reset(live: true, from: 0, ruler: false, generation: generation)
+        renderer?.reset(live: true, from: 0, ruler: false, generation: generation, loader: loader)
         self.loader = loader
     }
 

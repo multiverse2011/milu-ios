@@ -143,6 +143,7 @@ struct TVRecordingPlayerView: View {
                 // 操作の列を出している間は、字幕をその上まで持ち上げる (3.5.2)
                 overlayOffset: showsControls ? -captionLift(safeAreaBottom: safeAreaBottom) : 0
             )
+            .overlay { PlaybackStatsOverlay(session: session) }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { videoFrame = $0 }
             // 映像の面。ここにフォーカスがある間、左右で 10 秒、決定で一時停止・長押しで詳細。
             // 止まった・最後まで観たときはボタンへフォーカスを渡す

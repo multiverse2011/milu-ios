@@ -117,6 +117,43 @@ private final class MediaRendererBundleToken {}
         #expect(abs(state.frameRate - expected) < 0.01, "frameRate=\(state.frameRate) expected=\(expected)")
     }
 
+    @Test func sendsPlaybackStatsOnlyWhenEnabled() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let (tracks, _) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let audio = try #require(tracks.first { $0.kind == .audio })
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        MediaQueue.media.sync { renderer.handle(.initialization(tracks)) }
+        renderer.setVideoEnabled(true, epoch: 1)
+        await waitUntil { box.states.contains { $0.videoEpoch == 1 } }
+        let disabled = try #require(box.states.first { $0.videoEpoch == 1 })
+        #expect(disabled.playbackStats == nil)
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.setVideoEnabled(true, epoch: 2)
+        await waitUntil { box.states.contains { $0.videoEpoch == 2 && $0.playbackStats != nil } }
+        let enabled = try #require(box.states.first { $0.videoEpoch == 2 && $0.playbackStats != nil }?.playbackStats)
+        #expect(enabled.mode == .live)
+        #expect(enabled.videoCodec == video.codec)
+        #expect(enabled.audioCodec == audio.codec)
+        #expect(enabled.channels == audio.channels)
+        #expect(enabled.sampleRate == audio.sampleRate)
+
+        renderer.setPlaybackStatsEnabled(false)
+        renderer.setVideoEnabled(true, epoch: 3)
+        await waitUntil { box.states.contains { $0.videoEpoch == 3 } }
+        let disabledAgain = try #require(box.states.first { $0.videoEpoch == 3 })
+        #expect(disabledAgain.playbackStats == nil)
+    }
+
     @Test func recordingEndStartsWithLessThanOneSecondAndReportsDrain() async throws {
         @MainActor final class Box {
             var states: [RendererState] = []
@@ -218,7 +255,7 @@ private final class MediaRendererBundleToken {}
         let feed = videoSamples.prefix { seconds($0, video) < start + 0.8 }
         let lastFed = seconds(try #require(feed.last), video)
 
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { _ in }
         defer { renderer.stop() }
         renderer.reset(live: true, from: 0, ruler: false, generation: 1)
         MediaQueue.media.sync {
@@ -250,7 +287,7 @@ private final class MediaRendererBundleToken {}
         let start = seconds(first, video)
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.latest = state }
         }
         defer { renderer.stop() }
@@ -282,7 +319,7 @@ private final class MediaRendererBundleToken {}
         let videoSamples = samples.filter { $0.trackID == video.id }
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
@@ -357,7 +394,7 @@ private final class MediaRendererBundleToken {}
         let from = 1.5
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
@@ -404,7 +441,7 @@ private final class MediaRendererBundleToken {}
         #expect(after.first { $0.kind == .video }?.isKeyframe == true)
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }
@@ -454,7 +491,7 @@ private final class MediaRendererBundleToken {}
         }
 
         let box = Box()
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), observeVideoTiming: true) { state in
             Task { @MainActor in box.states.append(state) }
         }
         defer { renderer.stop() }

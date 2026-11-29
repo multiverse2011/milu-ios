@@ -375,6 +375,7 @@ struct LiveVideoSurface: View {
                         overlayOffset: model.controlsVisible ? -captionLift(session: session, height: proxy.size.height) : 0,
                         shade: shade
                     )
+                    .overlay { PlaybackStatsOverlay(session: session) }
                     if session.phase == .paused, session.stop == nil {
                         GlassCircleButton(systemName: "play.fill", size: DeviceName.isPad ? 76 : 60) {
                             _ = session.play()

@@ -81,6 +81,7 @@ final class RecordingSession {
     private var policy: RecordingPlaybackPolicy
     private var playback: Playback?
     private var offer: Offer?
+    @ObservationIgnored private var playbackStatsEnabled = false
     private var renderer: MediaRenderer?
     private var loader: StreamLoader?
     private var chaptersSubscription: AppModel.Subscription?
@@ -644,11 +645,18 @@ final class RecordingSession {
 
     // MARK: - 開く・繋ぎ直す
 
+    func setPlaybackStatsEnabled(_ enabled: Bool) {
+        guard playbackStatsEnabled != enabled else { return }
+        playbackStatsEnabled = enabled
+        renderer?.setPlaybackStatsEnabled(enabled)
+    }
+
     private func setUpRenderer() {
         guard renderer == nil else { return }
         let created = MediaRenderer(displayLayer: displayLayer) { [weak self] state in
             Task { @MainActor in self?.receive(state) }
         }
+        if playbackStatsEnabled { created.setPlaybackStatsEnabled(true) }
         created.setVideoEnabled(!inBackground, epoch: videoEpoch)
         renderer = created
         // 録画は長さと位置を返すので、窓にスキップを出す (#48)
@@ -801,7 +809,7 @@ final class RecordingSession {
         rendererState = RendererState()
         // 追っかけは開き直した位置からレイヤの時計が 0 で始まる。録画の stream は PTS がそのまま位置 (#48)
         pictureInPictureAnchor = isChase ? from : 0
-        renderer?.reset(live: false, from: from, ruler: !isChase, generation: generation)
+        renderer?.reset(live: false, from: from, ruler: !isChase, generation: generation, loader: loader)
         rebuildCaptions()
         Self.logger.info("\(self.isChase ? "chase" : "recording") stream from=\(from, privacy: .public)")
         self.loader = loader
