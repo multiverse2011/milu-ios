@@ -32,11 +32,17 @@ nonisolated struct PlaybackStats: Sendable {
     var audioCodec: String?
     var channels = 0
     var sampleRate = 0.0
-    /// エンキュー結果や flush からの推定。レンダラ内部の状態は取得できない。
+    /// エンキュー結果・flush・一時停止・キーフレーム待ちからの推定。レンダラ内部の状態は取得できない。
     var audioState: AudioState = .waiting
     var receivedBytes: Int64?
     var generation = 0
     var videoEpoch = 0
+
+    /// 表示の層へ渡す時点での遅れ (秒)。間に合ったコマは 0 とする。
+    static func videoDelay(now: Double, pts: Double) -> Double? {
+        let difference = now - pts
+        return difference.isFinite ? max(0, difference) : nil
+    }
 
     /// 表示の層に渡した最後のコマの PTS が時計より先なら正 (秒)。
     var queuedVideoLead: Double? {

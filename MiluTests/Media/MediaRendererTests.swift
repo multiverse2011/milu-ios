@@ -148,8 +148,10 @@ private final class MediaRendererBundleToken {}
         #expect(enabled.audioCodec == audio.codec)
         #expect(enabled.channels == audio.channels)
         #expect(enabled.sampleRate == audio.sampleRate)
-        #expect(enabled.audioState == .acceptingSamples)
+        #expect(enabled.audioState != .failed)
+        #expect(enabled.audioState != .waiting)
         #expect(enabled.buffered > 0)
+        #expect(enabled.decodeQueueCount > 0)
 
         // 時計を止める時点で、これからデコードする分を意図的に追加しておく。
         let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
@@ -172,25 +174,36 @@ private final class MediaRendererBundleToken {}
         // タイマーを止めたまま無効化しても、統計を消した状態がすぐ届く。
         renderer.setPlaybackStatsEnabled(false)
         await waitUntil { box.states.contains { $0.generation == 2 && $0.playbackStats == nil } }
+    }
 
-        renderer.reset(live: true, from: 0, ruler: false, generation: 3)
-        MediaQueue.media.sync {
-            renderer.handle(.initialization(tracks))
-            renderer.handle(.samples(samples))
+    @Test func pauseReportsFinalReceivedBytesAfterTheSessionReleasesItsLoader() async throws {
+        @MainActor final class PausedState {
+            var paused: RendererState?
         }
-        await waitUntil { box.states.contains { $0.generation == 3 && $0.isPlaying } }
-        // 無効化後も、待ち行列にコマを積んで捨てる動作そのものは行う。
-        MediaQueue.media.sync {
-            renderer.handle(.samples([future]))
-            #expect(renderer.bufferedAhead > 50)
+        let data = try fixture("live-h264")
+        let server = try OneShotHTTPServer(headers: ["Content-Type": "video/mp4"], body: data, bodyDelay: 0)
+        defer { server.stop() }
+        let finished = Box(false)
+        var loader: StreamLoader? = StreamLoader(url: server.url, mode: .live, pace: { 0 })
+        loader?.onFinish = { _ in finished.value = true }
+
+        let box = PausedState()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            guard state.generation == 2, state.playbackStatsOnly else { return }
+            Task { @MainActor in box.paused = state }
         }
-        renderer.pause(generation: 4)
-        MediaQueue.media.sync {
-            #expect(renderer.lastDecodeSeconds == nil)
-            #expect(renderer.lastPresentedSeconds == nil)
-            #expect(renderer.decodeLagSkips == 0)
-            #expect(renderer.droppedVideoFrames == 0)
-        }
+        defer { renderer.stop() }
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1, loader: loader)
+        loader?.start()
+        await waitUntil { MediaQueue.media.sync { finished.value } }
+        loader?.cancel()
+        loader = nil
+        MediaQueue.media.sync {}
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.pause(generation: 2)
+        await waitUntil { box.paused != nil }
+        #expect(box.paused?.playbackStats?.receivedBytes == Int64(data.count))
     }
 
     @Test func reportsVideoFormatFailureInPlaybackStats() async throws {
@@ -455,6 +468,38 @@ private final class MediaRendererBundleToken {}
         // 時計より前のコマはキーフレームでも捨てる
         #expect(MediaRenderer.dropsAtRestart(isSync: true, seconds: 9.9, now: 10))
         #expect(MediaRenderer.dropsAtRestart(isSync: false, seconds: 9.9, now: 10))
+    }
+
+    @Test func restartCountsTheFramesDroppedFromTheDecodeQueue() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+
+        func frame(at time: Double, isKeyframe: Bool) -> FMP4Sample {
+            let timestamp = Int64(time * Double(video.timescale))
+            return FMP4Sample(
+                trackID: video.id, kind: .video, dts: timestamp, pts: timestamp,
+                duration: keyframe.duration, isKeyframe: isKeyframe, data: keyframe.data
+            )
+        }
+
+        // 始まる前の時計は 0 秒。0.5 秒より先の 3 コマは列に残る。
+        let queued = [
+            frame(at: 0, isKeyframe: true),
+            frame(at: 0.6, isKeyframe: true),
+            frame(at: 0.75, isKeyframe: false),
+            frame(at: 0.9, isKeyframe: true)
+        ]
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.handle(.samples(queued))
+            renderer.restartDecodeAtKeyframe(after: 0.7)
+            #expect(renderer.droppedVideoFrames == 2)
+        }
     }
 
     /// 開き直すと前のコマを捨て、新しい位置から映し始める

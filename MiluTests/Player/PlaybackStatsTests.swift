@@ -18,6 +18,20 @@ import Testing
         #expect(stats.displayText.contains("先読み  —\n"))
     }
 
+    @Test func queuedVideoLeadNormalizesBothHalfMillisecondTies() {
+        var stats = PlaybackStats(mode: .live, clock: 0, presentedPTS: -0.0005)
+        #expect(stats.displayText.contains("先読み  0 ms\n"))
+        stats.presentedPTS = 0.0005
+        #expect(stats.displayText.contains("先読み  0 ms\n"))
+    }
+
+    @Test func videoDelayClampsEarlyFramesButKeepsLateFrames() {
+        #expect(PlaybackStats.videoDelay(now: 2, pts: 2.25) == 0)
+        #expect(PlaybackStats.videoDelay(now: 2, pts: 2) == 0)
+        #expect(PlaybackStats.videoDelay(now: 2, pts: 1.75) == 0.25)
+        #expect(PlaybackStats.videoDelay(now: .infinity, pts: 2) == nil)
+    }
+
     @Test func displayAndCopyTextIncludeModeTimingAndFormats() {
         let stats = PlaybackStats(
             mode: .chase,

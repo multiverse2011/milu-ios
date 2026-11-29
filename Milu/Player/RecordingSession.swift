@@ -81,7 +81,7 @@ final class RecordingSession {
     private var policy: RecordingPlaybackPolicy
     private var playback: Playback?
     private var offer: Offer?
-    @ObservationIgnored private var playbackStatsSources: Set<UUID> = []
+    private let playbackStatsCollection = PlaybackStatsCollection()
     private var renderer: MediaRenderer?
     private var loader: StreamLoader?
     private var chaptersSubscription: AppModel.Subscription?
@@ -646,16 +646,11 @@ final class RecordingSession {
     // MARK: - 開く・繋ぎ直す
 
     func setPlaybackStatsEnabled(_ enabled: Bool, source: UUID) {
-        let wasCollecting = !playbackStatsSources.isEmpty
-        if enabled {
-            playbackStatsSources.insert(source)
-        } else {
-            playbackStatsSources.remove(source)
+        playbackStatsCollection.setEnabled(enabled, source: source) { [weak self] collects in
+            guard let self else { return }
+            if !collects { rendererState.playbackStats = nil }
+            renderer?.setPlaybackStatsEnabled(collects)
         }
-        let collects = !playbackStatsSources.isEmpty
-        guard collects != wasCollecting else { return }
-        if !collects { rendererState.playbackStats = nil }
-        renderer?.setPlaybackStatsEnabled(collects)
     }
 
     private func setUpRenderer() {
@@ -663,7 +658,7 @@ final class RecordingSession {
         let created = MediaRenderer(displayLayer: displayLayer) { [weak self] state in
             Task { @MainActor in self?.receive(state) }
         }
-        if !playbackStatsSources.isEmpty { created.setPlaybackStatsEnabled(true) }
+        if playbackStatsCollection.isEnabled { created.setPlaybackStatsEnabled(true) }
         created.setVideoEnabled(!inBackground, epoch: videoEpoch)
         renderer = created
         // 録画は長さと位置を返すので、窓にスキップを出す (#48)
@@ -1083,11 +1078,11 @@ final class RecordingSession {
     func receive(_ state: RendererState) {
         guard !closed, stop == nil, !finished, state.generation == generation else { return }
         if state.playbackStatsOnly {
-            if !playbackStatsSources.isEmpty { rendererState.playbackStats = state.playbackStats }
+            if playbackStatsCollection.isEnabled { rendererState.playbackStats = state.playbackStats }
             return
         }
         var current = state
-        if playbackStatsSources.isEmpty { current.playbackStats = nil }
+        if !playbackStatsCollection.isEnabled { current.playbackStats = nil }
         rendererState = current
         let now = Date()
         // 映像の形式が決まったら、テレビのモードを映像に合わせる (3.3・Apple TV)

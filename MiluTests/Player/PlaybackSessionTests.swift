@@ -134,7 +134,28 @@ import Testing
         #expect(session.rendererState.playbackStats != nil)
 
         session.setPlaybackStatsEnabled(false, source: fullScreen)
-        #expect(session.rendererState.playbackStats == nil)
+        await waitUntil { session.rendererState.playbackStats == nil }
+    }
+
+    @Test func replacingLastPlaybackStatsSourcePreservesLiveStats() async {
+        let session = makeSession(startLoader: { _ in })
+        defer { session.close() }
+        session.open(makeService(), liveCodecs: [.h264])
+
+        let oldSource = UUID()
+        let newSource = UUID()
+        session.setPlaybackStatsEnabled(true, source: oldSource)
+        await waitUntil { session.rendererState.playbackStats != nil }
+        #expect(session.pause())
+        await waitUntil { session.rendererState.playbackStats?.generation == session.generation }
+        let stats = PlaybackStats(mode: .live, clock: 42, droppedVideoFrames: 7)
+        session.receive(RendererState(generation: session.generation, playbackStats: stats, playbackStatsOnly: true))
+
+        session.setPlaybackStatsEnabled(false, source: oldSource)
+        session.setPlaybackStatsEnabled(true, source: newSource)
+        #expect(session.rendererState.playbackStats?.droppedVideoFrames == 7)
+        await settle()
+        #expect(session.rendererState.playbackStats?.droppedVideoFrames == 7)
     }
 
     @Test func nowPlayingUpdatesAndRemoteCommandsPauseAndResumeLive() {

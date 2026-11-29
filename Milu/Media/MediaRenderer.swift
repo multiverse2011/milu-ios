@@ -93,7 +93,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     /// いまの時計 (秒)。始まる前は始める位置。pump とテストで使う
     var clockSeconds: Double { started ? synchronizer.currentTime().seconds : (startAt ?? 0) }
 
-    /// 統計を出している間だけ media の列で集める。テストは画面に送らず映像の時刻だけ見る。
+    /// 統計を出している間だけ media の列で集める。テスト用の観測は画面に送らず、時刻や破棄数を直接読む。
     private struct VideoTiming {
         var lastDecodeSeconds: Double?
         var lastPresentedSeconds: Double?
@@ -162,6 +162,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             collectsPlaybackStats = enabled
             videoTiming = enabled || observeVideoTiming ? VideoTiming() : nil
             resetPlaybackStats()
+            // 無効化時も、レンダラが最後に送る統計を nil に揃える。
             if !enabled || !stopped { reportPlaybackStats() }
         }
     }
@@ -236,6 +237,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     }
 
     /// 音と映像の送り出しを止めるが、音の場 (`AVAudioSession`) は保ったままにする (ロック画面の再開用)
+    /// ライブは一時停止で先に世代を進める。字幕の時刻を保つため、その世代へ統計だけを送る。
     func pause(generation: Int) {
         MediaQueue.media.async { [self] in
             guard !stopped else { return }
@@ -522,14 +524,11 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         if started, synchronizer.rate > 0 {
             let now = synchronizer.currentTime().seconds
             clock = now
-            if collectsPlaybackStats, var timing = videoTiming {
-                let delay = now - pts
-                if delay.isFinite {
-                    let positiveDelay = max(0, delay)
-                    timing.latestVideoDelay = positiveDelay
-                    timing.maxVideoDelay = max(timing.maxVideoDelay ?? 0, positiveDelay)
-                    videoTiming = timing
-                }
+            if collectsPlaybackStats, var timing = videoTiming,
+               let delay = PlaybackStats.videoDelay(now: now, pts: pts) {
+                timing.latestVideoDelay = delay
+                timing.maxVideoDelay = max(timing.maxVideoDelay ?? 0, delay)
+                videoTiming = timing
             }
             switch decodeLag.frame(pts: pts, now: now) {
             case .show:
@@ -596,7 +595,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     }
 
     /// デコードを捨て、`now` 以降の最初のキーフレームから始め直す。列に無ければ、次に届くキーフレームから
-    private func restartDecodeAtKeyframe(after now: Double) {
+    func restartDecodeAtKeyframe(after now: Double) {
         // invalid からの飛び直しでもここを通るので、連続の数え直しはしない (開き直しは flushVideo)
         decoder?.flush(resetInvalidSessions: false)
         videoReceiver?.flush()

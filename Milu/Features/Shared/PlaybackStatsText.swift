@@ -80,7 +80,7 @@ extension PlaybackStats {
     private func milliseconds(_ value: Double?, signed: Bool = false) -> String {
         guard let value, value.isFinite else { return "—" }
         let milliseconds = value * 1000
-        if abs(milliseconds) < 0.5 { return "0 ms" }
+        if abs(milliseconds) <= 0.5 { return "0 ms" }
         return "\(decimal(milliseconds, format: signed ? "%+.0f" : "%.0f")) ms"
     }
 

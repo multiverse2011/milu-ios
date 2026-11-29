@@ -46,7 +46,7 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
     private var errorBody = Data()
     private var receivedData = false
     private var receivedBodyBytes: Int64 = 0
-    // 最後の suspend/resume から受けた量で 64 MB の上限を近似する。
+    // shortcut: 最後の suspend/resume から受けた量で 64 MB の上限を近似する。
     private var bytesAtLastPacingChange: Int64 = 0
     private var suspended = false
     private var timer: DispatchSourceTimer?
