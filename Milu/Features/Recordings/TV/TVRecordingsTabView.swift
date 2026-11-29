@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// tvOS の録画のタブ (TV-Recordings・TV-RecordingsEmpty)。上に焦点の当たっている録画の大きな情報と背景、
-/// 下に日付ごとのカードの列。決定の長押しでメニューを出し、「詳細」で詳細 (TV-RecordingDetail)。
+/// tvOS の録画のタブ (TV-Recordings・TV-RecordingsEmpty)。上に焦点の当たっている録画の大きな情報を固定し、
+/// その下で日付ごとのカードの列を縦にスクロールする。決定の長押しでメニューを出し、「詳細」で詳細 (TV-RecordingDetail)。
 struct TVRecordingsTabView: View {
     /// 録画がまだ無いときの「ライブへ」
     var onGoLive: () -> Void = {}
