@@ -86,10 +86,7 @@ struct PictureInPictureTests {
         pip.pictureInPictureController(controller, setPlaying: false)
         try await Task.sleep(for: .milliseconds(400))
         // 遅いランナーでは 0.15 秒の遅らせが 400ms に収まらないことがあるので、届くまで待つ
-        let limit = ContinuousClock.now + .seconds(5)
-        while source.playing.isEmpty, ContinuousClock.now < limit {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !source.playing.isEmpty }
         #expect(source.playing == [false])
         pip.pictureInPictureController(controller, setPlaying: true)
         #expect(source.playing == [false, true])
@@ -132,9 +129,10 @@ struct PictureInPictureTests {
         pip.now = { expired }
         pip.pictureInPictureController(controller, skipByInterval: tenSeconds) {}
         pip.pictureInPictureController(controller, setPlaying: false)
-        // 期限 (過去) を過ぎた今に戻し、解除の予約を走らせる
+        // 期限 (過去) を過ぎた今に戻す。期限が過ぎた状態で閉じても、捨てた「止める」は確定しないことを見る
+        // (解除の予約が先に走ったかどうかには頼らない)。AVKit の窓を早く解放すると落ちるので 400ms 生かしておく
         pip.now = { .now() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(400))
         pip.pictureInPictureControllerDidStopPictureInPicture(controller)
         #expect(source.events == ["skip", "didChange(false)"])
     }
