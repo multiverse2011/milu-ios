@@ -369,7 +369,10 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         if duration > 0 { videoFrameRate = 1 / duration }
 
         if awaitingKeyframe {
-            guard sample.isKeyframe else { return }
+            guard sample.isKeyframe else {
+                videoTiming?.droppedVideoFrames += 1
+                return
+            }
             // 捨てたあとの最初のキーフレームに時刻を合わせて、そこから映し直す
             awaitingKeyframe = false
             skipVideoUntilKeyframe = false
@@ -382,11 +385,13 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         // サーバが媒体を捨てた (続く 2 つの PTS が標本の長さ + 1 秒より離れた)
         if lastVideoEnd > 0, seconds - lastVideoEnd > 1.0 {
             skipVideoUntilKeyframe = true
+            videoTiming?.droppedVideoFrames += pendingVideo.count
             pendingVideo.removeAll()
         }
         if !videoEnabled || needsForegroundReplay {
             let now = started ? synchronizer.currentTime().seconds : (startAt ?? 0)
-            VideoReplay.append(sample, to: &pendingVideo, now: now) { sampleSeconds($0) }
+            let dropped = VideoReplay.append(sample, to: &pendingVideo, now: now) { sampleSeconds($0) }
+            videoTiming?.droppedVideoFrames += dropped
         }
         guard videoEnabled else {
             lastVideoPTS = seconds
@@ -394,7 +399,10 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             startIfReady()
             return
         }
-        if skipVideoUntilKeyframe, !sample.isKeyframe { return }
+        if skipVideoUntilKeyframe, !sample.isKeyframe {
+            videoTiming?.droppedVideoFrames += 1
+            return
+        }
         if sample.isKeyframe { skipVideoUntilKeyframe = false }
 
         guard !beforeFrom else {
@@ -692,7 +700,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         }
         let now = synchronizer.currentTime().seconds
         if !pendingVideo.isEmpty {
-            VideoReplay.trim(&pendingVideo, now: now) { sampleSeconds($0) }
+            let dropped = VideoReplay.trim(&pendingVideo, now: now) { sampleSeconds($0) }
+            videoTiming?.droppedVideoFrames += dropped
         }
         if videoEnabled, needsForegroundReplay {
             flushVideo()

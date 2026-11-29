@@ -206,6 +206,94 @@ private final class MediaRendererBundleToken {}
         #expect(box.paused?.playbackStats?.receivedBytes == Int64(data.count))
     }
 
+    @Test func countsDiscardedVideoWhileLiveWaitsForAKeyframe() async throws {
+        @MainActor final class State {
+            var awaitingKeyframe = false
+        }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let audio = try #require(samples.first { $0.kind == .audio })
+        let state = State()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { update in
+            guard update.playbackStats?.awaitingKeyframe == true else { return }
+            Task { @MainActor in state.awaitingKeyframe = true }
+        }
+        defer { renderer.stop() }
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        let first = videoFrame(keyframe, at: 0, timescale: video.timescale)
+        let ahead = videoFrame(keyframe, at: 20, timescale: video.timescale)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples([audio, first, ahead]))
+        }
+        await waitUntil { state.awaitingKeyframe }
+        try #require(state.awaitingKeyframe)
+
+        let nonKeyframe = videoFrame(keyframe, at: 20.25, timescale: video.timescale, isKeyframe: false)
+        MediaQueue.media.sync {
+            let before = renderer.droppedVideoFrames
+            renderer.handle(.samples([nonKeyframe, audio, nonKeyframe]))
+            #expect(renderer.droppedVideoFrames == before + 2)
+        }
+    }
+
+    @Test func countsNonKeyframesDiscardedAfterDecodeRestart() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let sample = try #require(samples.first { $0.trackID == video.id && !$0.isKeyframe })
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.restartDecodeAtKeyframe(after: 0)
+            renderer.handle(.samples([sample]))
+            #expect(renderer.droppedVideoFrames == 1)
+        }
+    }
+
+    @Test func countsBufferedReplayFramesDiscardedByTrimAndStreamGap() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let keyframe = try #require(samples.first { $0.trackID == video.id && $0.isKeyframe })
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        renderer.setVideoEnabled(false, epoch: 1)
+        // 最初の非キーフレームで、再生開始前の時計を 0.75 秒に置く。
+        let initial = videoFrame(keyframe, at: 0.75, timescale: video.timescale, isKeyframe: false)
+        let first = videoFrame(keyframe, at: 0, timescale: video.timescale)
+        let middle = videoFrame(keyframe, at: 0.25, timescale: video.timescale, isKeyframe: false)
+        let latest = videoFrame(keyframe, at: 0.5, timescale: video.timescale)
+        let afterGap = videoFrame(keyframe, at: 2, timescale: video.timescale)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.handle(.samples([initial, first, middle]))
+            let before = renderer.droppedVideoFrames
+            // 時計より前のキーフレームが届き、その手前の 2 コマが控えから外れる。
+            renderer.handle(.samples([latest]))
+            #expect(renderer.droppedVideoFrames == before + 2)
+            // 媒体が飛ぶと、控えに残っていたキーフレームも捨てる。
+            renderer.handle(.samples([afterGap]))
+            #expect(renderer.droppedVideoFrames == before + 3)
+        }
+    }
+
+    private func videoFrame(
+        _ sample: FMP4Sample, at time: Double, timescale: UInt32, isKeyframe: Bool = true
+    ) -> FMP4Sample {
+        let timestamp = Int64(time * Double(timescale))
+        return FMP4Sample(
+            trackID: sample.trackID, kind: .video, dts: timestamp, pts: timestamp,
+            duration: sample.duration, isKeyframe: isKeyframe, data: sample.data
+        )
+    }
+
     @Test func reportsVideoFormatFailureInPlaybackStats() async throws {
         @MainActor final class Box {
             var failure: RendererState?
