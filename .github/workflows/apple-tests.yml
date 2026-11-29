@@ -16,8 +16,8 @@ jobs:
   ios-tests:
     name: ios-tests
     runs-on: xcode-27
-    # ステップの上限の合計 (15 + 8 + 15) より長くし、ステップの上限で切れたあとも失敗時の xcresult のアップロードが走るようにする
-    timeout-minutes: 45
+    # ステップの上限の合計 (20 + 8 + 15) より長くし、ステップの上限で切れたあとも失敗時の xcresult のアップロードが走るようにする
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,9 +30,9 @@ jobs:
       - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
       - name: Generate Xcode project
         run: xcodegen generate
-      # 成功した run で 11 分 58 秒かかったことがある (run 46174213777)
+      # PR #25 の run 46241913773 で 14 分 6 秒かかったことがある
       - name: Run unit tests on iPhone 17
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           TEST_RUNNER_MILU_SKIP_AUDIO_ONLY_RENDERER_TEST: '1'
         run: |
