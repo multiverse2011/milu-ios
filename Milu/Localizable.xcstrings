@@ -3117,6 +3117,22 @@
         }
       }
     },
+    "前のチャプター" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous chapter"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前のチャプター"
+          }
+        }
+      }
+    },
     "次のチャプター" : {
       "localizations" : {
         "en" : {

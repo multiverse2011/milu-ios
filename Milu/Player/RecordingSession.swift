@@ -39,7 +39,7 @@ final class RecordingSession {
     var isChase: Bool { kind == .chase }
     private(set) var phase: Phase = .idle
     private(set) var rendererState = RendererState()
-    private(set) var duration: Double = 0
+    private(set) var duration: Double = 0 { didSet { updatePrefetchCM() } }
     /// 番組表の予定の長さ (追っかけのシークバーの全幅)
     private(set) var scheduledDuration: Double = 0
     private(set) var position: Double = 0
@@ -56,8 +56,8 @@ final class RecordingSession {
     private(set) var hasCaptions = false
     private(set) var captionPage: CaptionPage?
     private(set) var captionsOn: Bool
-    private(set) var chapters: [Chapter] = []
-    private(set) var cmSkipEnabled: Bool
+    private(set) var chapters: [Chapter] = [] { didSet { updatePrefetchCM() } }
+    private(set) var cmSkipEnabled: Bool { didSet { updatePrefetchCM() } }
     private(set) var showReconnect = false
     private(set) var stop: Stop?
     private(set) var finished = false
@@ -101,7 +101,9 @@ final class RecordingSession {
     private(set) var videoEpoch = 0
     private var firstFrameSeen = false
     private var drainingRecordingEnd = false
-    private var lastCmSkipDestination: Double?
+    private var lastCmSkipDestination: Double? { didSet { updatePrefetchCM() } }
+    /// 先読みを止める判断 (#22) に使う CM 飛ばしの状態。`pace` が media の列で読む。`nil` なら止めない
+    private let prefetchCM = OSAllocatedUnfairLock<PrefetchCM?>(initialState: nil)
     private var handledDecodeFailure = false
     private var bufferedSince: Date?
     private var lastPosition = 0.0
@@ -624,6 +626,21 @@ final class RecordingSession {
         cmSkipEnabled = on
     }
 
+    private struct PrefetchCM: Sendable {
+        var chapters: [Chapter]
+        var lastSkippedEnd: Double?
+        var duration: Double
+    }
+
+    /// 追っかけと CM 飛ばしがオフのときは止めない。オフにしても、CM のぶん余計に止めなくなるだけで、
+    /// 読み直すのは StreamLoader のいつもの条件 (溜まりが 20 秒を切ったとき)
+    private func updatePrefetchCM() {
+        let state = !isChase && cmSkipEnabled
+            ? PrefetchCM(chapters: chapters, lastSkippedEnd: lastCmSkipDestination, duration: duration)
+            : nil
+        prefetchCM.withLock { $0 = state }
+    }
+
     func retry() {
         guard stop != nil else { return }
         stop = nil
@@ -820,8 +837,18 @@ final class RecordingSession {
     /// コールバックは、いまの接続 (`loader`) か試している接続 (`trialLoader`) のものだけを受ける。
     /// 閉じたあと・開き直したあとに届いた古いものは捨てる
     private func makeLoader(url: URL, holding: Bool) -> StreamLoader {
-        let loader = StreamLoader(url: url, mode: .buffered, token: token, holding: holding) { [weak renderer] in
-            renderer?.bufferedAhead ?? 0
+        let loader = StreamLoader(url: url, mode: .buffered, token: token, holding: holding) { [weak renderer, prefetchCM] in
+            guard let renderer else { return 0 }
+            // CM 飛ばしで捨てる区間を読んでいるなら、溜まりが多すぎるときと同じく止める (CM 明けへは飛ばしで開き直す)
+            if let cm = prefetchCM.withLock({ $0 }),
+               PlaybackRules.shouldPausePrefetch(
+                   chapters: cm.chapters, loadedUntil: renderer.bufferedEnd,
+                   position: renderer.clockSeconds, started: renderer.hasStarted,
+                   lastSkippedEnd: cm.lastSkippedEnd, duration: cm.duration
+               ) {
+                return .infinity
+            }
+            return renderer.bufferedAhead
         }
         // 試しの接続のヘッダは受けない。採用 (onReady) のときに 1 度だけ応答として扱う
         if !holding {
@@ -1201,7 +1228,7 @@ final class RecordingSession {
            let destination = PlaybackRules.cmSkipDestination(
                chapters: chapters, position: position, lastSkippedEnd: lastCmSkipDestination
            ),
-           destination - position > 0.5, destination < duration - 0.3 {
+           PlaybackRules.cmSkipAllowed(destination: destination, position: position, duration: duration) {
             seek(to: destination, skippingCommercial: true)
             return
         }
