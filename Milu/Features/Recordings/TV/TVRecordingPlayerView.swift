@@ -336,7 +336,7 @@ struct TVRecordingPlayerView: View {
     }
 
     private var pillRow: some View {
-        // 8 個並ぶと 1728pt (1920 − 左右 96) に収まらない (ja で約 2080pt) ので、焦点に合わせて横へ送る
+        // 8 個並ぶと 1920 − 96×2 = 1728pt に収まらない (実測で ja 約 2080pt) ので、焦点に合わせて横へ送る
         ScrollView(.horizontal) {
             HStack(spacing: 12) {
                 // 動かす (選ばない) ものはボタンのまま
@@ -350,7 +350,12 @@ struct TVRecordingPlayerView: View {
                     }
                 } else if !session.chapters.isEmpty {
                     pill("前のチャプター", tag: .previousChapter) {
-                        if let previous = RecordingRules.previousChapter(chapters: session.chapters, position: session.position) {
+                        // ほぼ同じ所なら開き直さない (jumpToLatest と同じ)
+                        if let previous = RecordingRules.previousChapter(
+                            chapters: session.chapters,
+                            position: session.position,
+                            skipsCM: session.cmSkipEnabled
+                        ), abs(previous - session.position) > 0.5 {
                             session.seek(to: previous)
                         }
                     }
@@ -370,6 +375,7 @@ struct TVRecordingPlayerView: View {
             }
             .controlSize(.large)
         }
+        // 焦点の浮き上がりと影を列の枠で切らない
         .scrollClipDisabled()
         .focusSection()
     }
