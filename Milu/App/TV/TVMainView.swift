@@ -41,6 +41,7 @@ struct TVMainView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .onChange(of: selection) { _, selection in
+            // ライブを離れたら「ライブへ」の意図を消し、次はサイドバーからの入り方 (一覧から) に戻す
             if selection != .live {
                 liveOpensPlayback = false
             }

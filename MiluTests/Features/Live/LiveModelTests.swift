@@ -320,7 +320,8 @@ import Testing
         model.stop()
     }
 
-    /// タブを離れて入り直したら、一覧で止めていても再生を始める (#72)
+    /// タブを離れて入り直したら、一覧で止めていても再生を始める (#72)。
+    /// 既定 (iOS) では。tvOS の画面 (opensOnEntry が false) は listFirstOnEntryOpensOnlyWhenAsked が見る
     @Test func closePlaybackStartsAgainAfterTabReentry() async {
         let (app, defaults) = makeApp(StubTransport { reply($0, 200, "{}") }, serverURL: DemoServer.url)
         let model = LiveModel(defaults: defaults, nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()))

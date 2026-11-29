@@ -63,7 +63,8 @@ final class LiveModel {
     private var descriptionProgramId: Int64?
     private(set) var started = false
     private var playbackOpen = false
-    /// 再生の画面を閉じた (tvOS)。一覧が空になって局が戻っても、勝手に開き直さない
+    /// 再生を開かずに局の一覧を出している (tvOS)。再生の画面を閉じたときと、`opensOnEntry` が false で
+    /// タブに入ったとき (作った直後も) に立つ。立っている間は、一覧の更新や局が戻っても勝手に開かない (#72・#18)
     private var playbackSuspended = false
 
     /// 再生の画面が開いているか (tvOS の cover の出し入れ。iOS では再生中)
@@ -165,7 +166,7 @@ final class LiveModel {
         if load == .ready {
             if let current, services.contains(where: { $0.id == current.id }) {
                 if session == nil || session?.phase == .idle {
-                    // 再生の画面を閉じて一覧を出している間は、SSE の一覧更新で勝手に開き直さない
+                    // 再生の画面を閉じた・一覧から始めた (tvOS) ので一覧を出している間は、SSE の一覧更新で勝手に開かない
                     if !playbackSuspended {
                         openCurrent()
                     }
@@ -203,13 +204,15 @@ final class LiveModel {
     }
 
     /// ライブのタブに入り直したときだけ、次の再生開始で自動全画面を効かせる (scenePhase の復帰と区別する)。
-    /// `opensPlayback` は、一覧から始める tvOS でも前回の局を直接映すとき (録画タブの「ライブへ」。#18)
+    /// 入ったあと前回の局を映すかは、`opensOnEntry` が true (iOS) なら常に映す。false (tvOS) なら局の一覧から
+    /// 始め、`opensPlayback` が true のとき (録画タブの「ライブへ」) だけ一覧を挟まず映す (#18)。
+    /// `opensOnEntry` が true なら `opensPlayback` は効かない
     func setTabSelected(_ selected: Bool, opensPlayback: Bool = false) {
         // タブを離れるときは何もしない (再生開始で使い切っており、入り直すときに true を立て直す)
         if selected {
             pendingAutoFullscreen = true
-            // 一覧で止めた再生も、タブに入り直したら始め直す (裏へ回っただけでは始めない。#72)。
-            // tvOS は入るたびに一覧から始める (#18)
+            // opensOnEntry (iOS): 一覧で止めた再生も、タブに入り直したら始め直す (裏へ回っただけでは始めない。#72)。
+            // opensOnEntry が false (tvOS): 入るたびに一覧から始め、opensPlayback のときだけ始める (#18)
             playbackSuspended = !(opensOnEntry || opensPlayback)
         }
     }
