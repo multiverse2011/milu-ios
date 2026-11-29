@@ -47,7 +47,7 @@ final class PictureInPicture: NSObject {
     /// 制約: この間に利用者が窓で押した一時停止も捨てる。AVKit が同じ setPlaying(false) で送るので、時間でしか見分けられない。
     /// 窓が閉じたときは捨てたものも確定するので、× で閉じれば止まる (代わりに、この間に「アプリに戻る」で閉じても止まる)
     private static let skipSettle: TimeInterval = 0.5
-    /// 抑止期限の判定に使う今の時刻。テストで期限を過ぎた状態を作るためだけに差し替える
+    /// 抑止期限の判定に使う今の時刻。テストで期限の内と外を実時間に頼らず作るためだけに差し替える
     var now: () -> DispatchTime = { .now() }
 
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }

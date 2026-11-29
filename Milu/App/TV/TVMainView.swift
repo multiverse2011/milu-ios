@@ -13,6 +13,8 @@ struct TVMainView: View {
 
     @Environment(AppModel.self) private var model
     @State private var selection: Selection = .recordings
+    /// 録画タブの「ライブへ」から入った。サイドバーから入ったときと違い、一覧を挟まず映す (#18)
+    @State private var liveOpensPlayback = false
 
     var body: some View {
         TabView(selection: $selection) {
@@ -20,13 +22,16 @@ struct TVMainView: View {
                 TVSearchView()
             }
             Tab("録画", systemImage: "play.rectangle", value: Selection.recordings) {
-                TVRecordingsTabView(onGoLive: { selection = .live })
+                TVRecordingsTabView(onGoLive: {
+                    liveOpensPlayback = true
+                    selection = .live
+                })
             }
             Tab("番組表", systemImage: "calendar", value: Selection.guide) {
                 TVGuideTabView()
             }
             Tab("ライブ", systemImage: "antenna.radiowaves.left.and.right", value: Selection.live) {
-                TVLiveTabView(isSelected: selection == .live)
+                TVLiveTabView(isSelected: selection == .live, opensPlayback: liveOpensPlayback)
             }
             Tab("設定", systemImage: "gearshape", value: Selection.settings) {
                 NavigationStack {
@@ -35,6 +40,12 @@ struct TVMainView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .onChange(of: selection) { _, selection in
+            // ライブを離れたら「ライブへ」の意図を消し、次はサイドバーからの入り方 (一覧から) に戻す
+            if selection != .live {
+                liveOpensPlayback = false
+            }
+        }
         .onChange(of: model.liveWatch) { _, request in
             // 番組表の「ライブで観る」。ライブのタブへ移る (映す局は TVLiveTabView が受け取る)
             if request != nil {

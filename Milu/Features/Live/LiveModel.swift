@@ -55,13 +55,16 @@ final class LiveModel {
     private var options = LiveOptions()
     private let defaults: UserDefaults
     private let isPhone: Bool
+    /// タブに入ったら前回の局をすぐ映すか。tvOS は false で、局の一覧から始める (#18)
+    private let opensOnEntry: Bool
     private var hideTask: Task<Void, Never>?
     private var descriptionTask: Task<Void, Never>?
     /// 説明を読んだ番組。同じ番組なら読み直さず、空にもしない
     private var descriptionProgramId: Int64?
     private(set) var started = false
     private var playbackOpen = false
-    /// 再生の画面を閉じた (tvOS)。一覧が空になって局が戻っても、勝手に開き直さない
+    /// 再生を開かずに局の一覧を出している (tvOS)。再生の画面を閉じたときと、`opensOnEntry` が false で
+    /// タブに入ったとき (作った直後も) に立つ。立っている間は、一覧の更新や局が戻っても勝手に開かない (#72・#18)
     private var playbackSuspended = false
 
     /// 再生の画面が開いているか (tvOS の cover の出し入れ。iOS では再生中)
@@ -75,11 +78,14 @@ final class LiveModel {
     init(
         defaults: UserDefaults = .standard,
         isPhone: Bool = DeviceName.isPhone,
-        nowPlaying: NowPlayingController = .shared
+        nowPlaying: NowPlayingController = .shared,
+        opensOnEntry: Bool = true
     ) {
         self.defaults = defaults
         self.isPhone = isPhone
         self.nowPlaying = nowPlaying
+        self.opensOnEntry = opensOnEntry
+        playbackSuspended = !opensOnEntry
     }
 
     /// タブの選択とアプリの前後から、接続を開く・保つ・閉じるをまとめて決める (#32・a901338)
@@ -127,7 +133,7 @@ final class LiveModel {
         guard started, self.app != nil else { return }
         // 「ライブで観る」が start より先に届いていたら、loadServices の中で applyPendingWatch が
         // 開いている。同じ局を続けて 2 回 open しない (#72)
-        // 一覧で再生を止めたまま裏へ回って戻ったときは、開き直さない (#72)
+        // 一覧で再生を止めたまま裏へ回って戻ったとき・tvOS で一覧から始めるときは、開かない (#72・#18)
         if load == .ready, !playbackOpen, !playbackSuspended {
             openCurrent()
         }
@@ -160,7 +166,7 @@ final class LiveModel {
         if load == .ready {
             if let current, services.contains(where: { $0.id == current.id }) {
                 if session == nil || session?.phase == .idle {
-                    // 再生の画面を閉じて一覧を出している間は、SSE の一覧更新で勝手に開き直さない
+                    // 再生の画面を閉じた・一覧から始めた (tvOS) ので一覧を出している間は、SSE の一覧更新で勝手に開かない
                     if !playbackSuspended {
                         openCurrent()
                     }
@@ -197,13 +203,17 @@ final class LiveModel {
         }
     }
 
-    /// ライブのタブに入り直したときだけ、次の再生開始で自動全画面を効かせる (scenePhase の復帰と区別する)
-    func setTabSelected(_ selected: Bool) {
+    /// ライブのタブに入り直したときだけ、次の再生開始で自動全画面を効かせる (scenePhase の復帰と区別する)。
+    /// 入ったあと前回の局を映すかは、`opensOnEntry` が true (iOS) なら常に映す。false (tvOS) なら局の一覧から
+    /// 始め、`opensPlayback` が true のとき (録画タブの「ライブへ」) だけ一覧を挟まず映す (#18)。
+    /// `opensOnEntry` が true なら `opensPlayback` は効かない
+    func setTabSelected(_ selected: Bool, opensPlayback: Bool = false) {
         // タブを離れるときは何もしない (再生開始で使い切っており、入り直すときに true を立て直す)
         if selected {
             pendingAutoFullscreen = true
-            // 一覧で止めた再生も、タブに入り直したら始め直す (裏へ回っただけでは始めない。#72)
-            playbackSuspended = false
+            // opensOnEntry (iOS): 一覧で止めた再生も、タブに入り直したら始め直す (裏へ回っただけでは始めない。#72)。
+            // opensOnEntry が false (tvOS): 入るたびに一覧から始め、opensPlayback のときだけ始める (#18)
+            playbackSuspended = !(opensOnEntry || opensPlayback)
         }
     }
 
