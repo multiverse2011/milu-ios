@@ -75,6 +75,7 @@ struct PlaybackStatsSettings: View {
                 Form { items }
                     .frame(maxWidth: 680)
                     .navigationTitle("開発者向け")
+                    .navigationBarTitleDisplayMode(.inline)
                 #endif
             }
         }
