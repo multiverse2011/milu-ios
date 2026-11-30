@@ -527,9 +527,14 @@ final class RecordingSession {
     }
 
     private func seek(to target: Double, skippingCommercial: Bool) {
-        // 読み込み中は長さも開始位置もまだ決まっていない (#35)
-        guard stop == nil, !finished, !loadingFirst else { return }
+        guard stop == nil, !finished else { return }
         let clamped = min(max(0, target), max(0, seekLimit))
+        // 読み込み中は位置だけ覚え、開くのは読み終えた `start()` に任せる。録画は読み終えると開始位置で上書きされ、
+        // 追っかけは状態の GET を待つ間なら、ここで動かした位置から開く (#35)
+        if loadingFirst {
+            position = clamped
+            return
+        }
         // 手動シークで同じ CM に戻ったときは、再び飛ばせるようにする。
         lastCmSkipDestination = skippingCommercial ? clamped : nil
         chaseCloseTask?.cancel()

@@ -4,10 +4,10 @@ import Testing
 @testable import Milu
 
 @Suite @MainActor struct RecordingSessionTests {
-    private func makeRecording() throws -> Recording {
+    private func makeRecording(resumeMs: Int64? = nil) throws -> Recording {
         let json = """
         {"id":1,"title":"番組","name":"番組","serviceId":10,"serviceName":"局",
-         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":null,"watchedAt":null,
+         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":\(resumeMs.map(String.init) ?? "null"),"watchedAt":null,
          "recording":false,"chase":null,"cmReliable":false,"poster":null,
          "files":[],"audio":"","audios":[]}
         """
@@ -764,6 +764,7 @@ import Testing
     private func makeFirstLoadSession(
         gate: String,
         backgroundPlayback: Bool,
+        resumeMs: Int64? = nil,
         during: @escaping @MainActor (RecordingSession) -> Void
     ) throws -> (RecordingSession, Loaders, StubTransport, AppModel) {
         let holder = Box<RecordingSession?>(nil)
@@ -785,7 +786,7 @@ import Testing
         let session = RecordingSession(
             baseURL: URL(string: "http://127.0.0.1:9")!,
             token: nil,
-            recording: try makeRecording(),
+            recording: try makeRecording(resumeMs: resumeMs),
             playable: [.h264],
             app: app,
             kind: gate == "playback" ? .recording : .chase,
@@ -908,7 +909,7 @@ import Testing
     /// 読み込み中に裏表を 2 往復しても、オンなら再生で開く。1 回目に閉じたときの一時停止を「止めていた」と見ない (#35)
     @Test(arguments: ["playback", "options"])
     func twoReturnsDuringFirstLoadStillPlayWhenBackgroundPlaybackOn(gate: String) async throws {
-        let (session, loaders, _, app) = try makeFirstLoadSession(
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
             gate: gate, backgroundPlayback: true
         ) { session in
             session.enterBackground()
@@ -918,10 +919,29 @@ import Testing
         }
         defer { withExtendedLifetime(app) {} }
         await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
         #expect(loaders.all.count == 1)
         report(0, to: session)
         #expect(session.isPlaying)
         #expect(session.phase == .playing)
+        await session.close()
+    }
+
+    /// 追っかけを途中から再開するとき、状態を読んでいる間の 10 秒戻しは、読み終えて開く位置に効く (#35)
+    @Test func skipBackWhileLoadingChaseStatusMovesTheFirstOpen() async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: "1", backgroundPlayback: true, resumeMs: 30_000
+        ) { session in
+            session.skip(by: -10)
+            #expect(session.currentStreamURL == nil)
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == "1" })
+        #expect(loaders.all.count == 1)
+        #expect(params(loaders.all.last?.url)["from"] == "20.000")
+        report(20, to: session)
+        #expect(session.isPlaying)
         await session.close()
     }
 
