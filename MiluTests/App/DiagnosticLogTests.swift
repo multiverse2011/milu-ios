@@ -11,6 +11,13 @@ import Testing
         #expect(lines.contains { $0.contains("[test] info diagnostic \(marker)") })
     }
 
+    @Test func readsNoticeLinesOfThisProcess() {
+        let marker = UUID().uuidString
+        Logger(subsystem: DiagnosticLog.subsystem, category: "test").notice("diagnostic \(marker, privacy: .public)")
+        let lines = DiagnosticLog.lines()
+        #expect(lines.contains { $0.contains("[test] notice diagnostic \(marker)") })
+    }
+
     @Test func redactsTokensInQueriesAndHeaders() {
         #expect(DiagnosticLog.redact("GET http://denpa.local/api/live?token=abc.def&ch=1")
             == "GET http://denpa.local/api/live?token=<redacted>&ch=1")

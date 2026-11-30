@@ -236,7 +236,7 @@ final class PlaybackSession {
         selectedRung = rung
         let trial = makeLoader(url: liveURL(service: service, rung: rung), holding: true)
         trialLoader = trial
-        Self.logger.info("live try rung=\(rung, privacy: .public)")
+        Self.logger.notice("live try rung=\(rung, privacy: .public)")
         startLoader(trial)
     }
 
@@ -261,7 +261,7 @@ final class PlaybackSession {
     private func adoptTrial(_ trial: StreamLoader, codec: String?, rung: String?) {
         trialLoader = nil
         commitRung()
-        Self.logger.info("live switch rung=\(self.committedRung, privacy: .public)")
+        Self.logger.notice("live switch rung=\(self.committedRung, privacy: .public)")
         policy = LivePlaybackPolicy(playable: playable)
         phase = .loading
         attach(trial)
@@ -274,7 +274,7 @@ final class PlaybackSession {
     private func rejectTrial(_ trial: StreamLoader, reason: String) {
         trial.cancel()
         trialLoader = nil
-        Self.logger.info("live rung=\(self.selectedRung, privacy: .public) refused (\(reason, privacy: .public)); keep rung=\(self.committedRung, privacy: .public)")
+        Self.logger.notice("live rung=\(self.selectedRung, privacy: .public) refused (\(reason, privacy: .public)); keep rung=\(self.committedRung, privacy: .public)")
         selectedRung = committedRung
     }
 
@@ -301,6 +301,7 @@ final class PlaybackSession {
     }
 
     func close() {
+        Self.logger.notice("live close")
         closed = true
         cancelTrial()
         generation += 1
@@ -327,6 +328,7 @@ final class PlaybackSession {
     func setBackground(_ background: Bool) {
         guard inBackground != background else { return }
         inBackground = background
+        Self.logger.notice("live \(background ? "enter background" : "enter foreground", privacy: .public) pip=\(self.pictureInPictureActive, privacy: .public)")
         videoEpoch += 1
         applyVideoState()
         UIApplication.shared.isIdleTimerDisabled = !background && phase == .playing
@@ -501,7 +503,7 @@ final class PlaybackSession {
         guard let service, stop == nil, !closed else { return }
         cancelTrial()
         let url = liveURL(service: service, rung: committedRung)
-        Self.logger.info("live open service=\(service.id, privacy: .public) url=\(url.absoluteString, privacy: .public)")
+        Self.logger.notice("live open service=\(service.id, privacy: .public) url=\(url.absoluteString, privacy: .public)")
         let loader = makeLoader(url: url, holding: false)
         attach(loader)
         startLoader(loader)
@@ -618,7 +620,7 @@ final class PlaybackSession {
         showReconnect = false
         phase = .reconnecting
         let scheduled = generation
-        Self.logger.info("live restart in \(seconds, privacy: .public)s")
+        Self.logger.notice("live restart in \(seconds, privacy: .public)s")
         connectionTask = Task { [weak self] in
             if seconds > 0 {
                 try? await Task.sleep(for: .seconds(seconds))
@@ -659,7 +661,7 @@ final class PlaybackSession {
         nowPlaying.clear(owner: nowPlayingID)
         UIApplication.shared.isIdleTimerDisabled = false
         DisplayMode.reset()
-        Self.logger.info("live stop \(String(describing: reason), privacy: .public)")
+        Self.logger.notice("live stop \(String(describing: reason), privacy: .public)")
     }
 
     // MARK: - レンダラの状態
@@ -749,7 +751,7 @@ final class PlaybackSession {
         }
         currentCodec = parsed
         self.rung = rung
-        Self.logger.info("live response codec=\(codec, privacy: .public) rung=\(rung ?? "-", privacy: .public)")
+        Self.logger.notice("live response codec=\(codec, privacy: .public) rung=\(rung ?? "-", privacy: .public)")
         handlePolicy(.response, at: Date())
         startCaptions(codec: codec)
     }
@@ -778,7 +780,12 @@ final class PlaybackSession {
     }
 
     private func handlePolicy(_ event: LiveEvent, at now: Date) {
-        for action in policy.handle(event, at: now) {
+        let actions = policy.handle(event, at: now)
+        // 応答・最初のコマの待ち直しまで残すと多いので、繋ぎ直しや止めにつながったときだけ残す (#40)
+        if actions.contains(where: { $0 != .resetWait }) {
+            Self.logger.notice("live \(String(describing: event), privacy: .public) -> \(String(describing: actions), privacy: .public)")
+        }
+        for action in actions {
             switch action {
             case .restartNow:
                 scheduleRestart(after: 0)
@@ -884,6 +891,7 @@ extension PlaybackSession: PictureInPicture.Source {
     }
 
     func pictureInPictureDidChange(_ active: Bool) {
+        Self.logger.notice("live pip active=\(active, privacy: .public)")
         pictureInPictureShown = active
         pictureInPictureActive = active
         // 裏にいる間に窓が開いた・閉じたときは、映像の止め方が変わる
