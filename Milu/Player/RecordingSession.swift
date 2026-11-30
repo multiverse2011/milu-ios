@@ -121,6 +121,8 @@ final class RecordingSession {
     private var pendingPause = false
     private var streamClosed = false
     private var pendingSeekOnReturn = false
+    /// `start()` が開くかどうかを決める前 (初回の読み込み中)。戻ったときに開くのを `start()` に任せる (#35)
+    private var loadingFirst = false
     private var pausedOnReturn = false
     /// 追っかけの 404 (まだ何も録れていない) の回数
     private var chase404Count = 0
@@ -187,6 +189,8 @@ final class RecordingSession {
     func start() async {
         guard phase == .idle else { return }
         phase = .loading
+        loadingFirst = true
+        defer { loadingFirst = false }
         closed = false
         lastCmSkipDestination = nil
         hasLoadedChapters = false
@@ -406,6 +410,8 @@ final class RecordingSession {
         guard !finished, stop == nil else { return }
         pendingPause = pausedOnReturn
         pausedOnReturn = false
+        // 初回の読み込み中は offer などがまだ無い。開くのは読み終えた `start()` に任せる (#35)
+        guard !loadingFirst else { return }
         openStream(from: position)
     }
 

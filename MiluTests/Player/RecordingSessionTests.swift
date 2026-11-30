@@ -832,6 +832,48 @@ import Testing
         await session.close()
     }
 
+    /// 初回の読み込み中に裏へ回り、読み終える前に戻っても、読み終えたときに 1 回だけ開く。
+    /// 録画は offer が決まる前に開いて止まらない・追っかけは二重に開かない (#35)
+    @Test(arguments: [RecordingSession.Kind.recording, .chase], [true, false])
+    func returnDuringFirstLoadOpensOnceWhenLoaded(kind: RecordingSession.Kind, backgroundPlayback: Bool) async throws {
+        let holder = Box<RecordingSession?>(nil)
+        let gate = kind == .chase ? "options" : "playback"
+        let transport = StubTransport { request in
+            if request.url?.lastPathComponent == gate {
+                await MainActor.run {
+                    holder.value?.enterBackground()
+                    holder.value?.enterForeground()
+                }
+            }
+            return request.url?.lastPathComponent == "playback"
+                ? reply(request, 200, Self.playbackJSON)
+                : reply(request, 200)
+        }
+        let (app, defaults) = makeApp(transport)
+        defaults.set(backgroundPlayback, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        let loaders = Loaders()
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: try makeRecording(),
+            playable: [.h264],
+            app: app,
+            kind: kind,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { loaders.all.append($0) }
+        )
+        holder.value = session
+        await session.start()
+        #expect(!session.inBackground)
+        #expect(session.stop == nil)
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        // オンなら再生し、オフなら一時停止で開く
+        #expect(session.isPlaying == backgroundPlayback)
+        await session.close()
+    }
+
     @Test func doesNotStealNowPlayingAndIgnoresStaleBackgroundVideoFailure() async throws {
         let backend = SpyNowPlayingBackend()
         let nowPlaying = NowPlayingController(backend: backend)
