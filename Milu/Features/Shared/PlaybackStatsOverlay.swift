@@ -64,8 +64,24 @@ struct PlaybackStatsSettings: View {
     @AppStorage(PlaybackStatsPreferences.cornerKey) private var corner = PlaybackStatsPreferences.Corner.topLeft
     @AppStorage(PlaybackStatsPreferences.textSizeKey) private var textSize = PlaybackStatsPreferences.TextSize.medium
 
+    /// 設定のトップには行だけを置き、3 項目は一段下の画面に出す (#29)。
     var body: some View {
-        Section("開発者向け") {
+        Section {
+            NavigationLink("開発者向け") {
+                #if os(tvOS)
+                List { items }
+                    .navigationTitle("開発者向け")
+                #else
+                Form { items }
+                    .frame(maxWidth: 680)
+                    .navigationTitle("開発者向け")
+                #endif
+            }
+        }
+    }
+
+    private var items: some View {
+        Section {
             Toggle("再生の統計を表示する", isOn: $enabled)
             Picker("統計の表示位置", selection: $corner) {
                 ForEach(PlaybackStatsPreferences.Corner.allCases, id: \.self) { corner in
