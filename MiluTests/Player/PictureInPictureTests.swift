@@ -25,6 +25,7 @@ struct PictureInPictureTests {
             skips.append(seconds)
             events.append("skip")
         }
+        func pictureInPictureWillStart() { events.append("willStart") }
         func pictureInPictureDidChange(_ active: Bool) { events.append("didChange(\(active))") }
     }
 
@@ -107,8 +108,7 @@ struct PictureInPictureTests {
         session.close()
     }
 
-    /// ボタンで出し始めた窓 (willStart 済み・didStart 前) は、裏で接続を閉じたら取り消す (#31)
-    @Test func closingForBackgroundCancelsAWindowBeingStarted() async throws {
+    private func makeRecordingSession(backgroundPlayback: Bool) throws -> (RecordingSession, AppModel) {
         let transport = StubTransport { request in
             request.url?.lastPathComponent == "playback"
                 ? reply(request, 200, """
@@ -116,7 +116,7 @@ struct PictureInPictureTests {
                 """)
                 : reply(request, 200)
         }
-        let defaults = makeDefaults(pictureInPicture: nil, backgroundPlayback: nil)
+        let defaults = makeDefaults(pictureInPicture: nil, backgroundPlayback: backgroundPlayback)
         defaults.set("http://127.0.0.1:3000", forKey: "serverURL")
         var service = ConnectionService(transport: transport)
         service.retryDelay = .zero
@@ -124,7 +124,6 @@ struct PictureInPictureTests {
         let app = AppModel(
             service: service, keychain: StubTokenStore(), defaults: defaults, startsEvents: false, transport: transport
         )
-        defer { withExtendedLifetime(app) {} }
         let session = RecordingSession(
             baseURL: URL(string: "http://127.0.0.1:9")!,
             token: nil,
@@ -135,18 +134,80 @@ struct PictureInPictureTests {
             nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
             startStream: { _ in }
         )
+        return (session, app)
+    }
+
+    private struct StartFailed: Error {}
+
+    /// ボタンで出し始めた窓 (didStart 前) に裏へ回っても、窓ありとして閉じない。
+    /// 始まらなかった・窓を閉じたら、裏の決まりを引き直して閉じる (#31)
+    @Test(arguments: [true, false])
+    func recordingKeepsAWindowBeingStartedInBackground(startFails: Bool) async throws {
+        let (session, app) = try makeRecordingSession(backgroundPlayback: false)
+        defer { withExtendedLifetime(app) {} }
         await session.start()
-        #expect(session.phase == .loading)
+        // 再生中にする (バックグラウンド再生がオフなので、窓が無ければ裏で閉じる)
+        session.receive(RendererState(
+            isPlaying: true, codec: "avc1", position: 12, timeline: 12, buffered: 5,
+            message: nil, videoFailed: false, generation: session.generation
+        ))
+        #expect(session.phase == .playing)
         let pip = try #require(session.pictureInPicture)
         let controller = AVPictureInPictureController(
             contentSource: .init(sampleBufferDisplayLayer: session.displayLayer, playbackDelegate: pip)
         )
         pip.pictureInPictureControllerWillStartPictureInPicture(controller)
-        // 読み込み中なので閉じる。始まりかけの窓も出さない
+        #expect(session.pictureInPictureShown)
+
         session.enterBackground()
-        pip.pictureInPictureControllerDidStartPictureInPicture(controller)
-        #expect(!session.pictureInPictureActive)
+        #expect(session.phase == .playing)
+
+        if startFails {
+            pip.pictureInPictureController(controller, failedToStartPictureInPictureWithError: StartFailed())
+        } else {
+            pip.pictureInPictureControllerDidStartPictureInPicture(controller)
+            #expect(session.pictureInPictureActive)
+            #expect(session.phase == .playing)
+            pip.pictureInPictureControllerDidStopPictureInPicture(controller)
+        }
+        #expect(!session.pictureInPictureShown)
+        #expect(session.phase == .paused)
+        #expect(!session.isPlaying)
         await session.close()
+    }
+
+    /// ライブも、出し始めた窓は窓ありとして裏で止めない。始まらなかったら窓なしに戻る (#31)
+    @Test func liveTreatsAWindowBeingStartedAsShown() throws {
+        let defaults = makeDefaults(pictureInPicture: nil, backgroundPlayback: false)
+        let session = PlaybackSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            onInvalidToken: { _ in },
+            onNeedsPairing: { _ in },
+            startLoader: { _ in },
+            appIsBackground: { false }
+        )
+        session.setUp()
+        let pip = try #require(session.pictureInPicture)
+        let controller = AVPictureInPictureController(
+            contentSource: .init(sampleBufferDisplayLayer: session.displayLayer, playbackDelegate: pip)
+        )
+        pip.pictureInPictureControllerWillStartPictureInPicture(controller)
+        #expect(session.pictureInPictureShown)
+        #expect(PlaybackRules.liveLifecycleAction(
+            isSelected: true, appPhase: .background, started: true, sessionPhase: .playing,
+            pictureInPicture: session.pictureInPictureShown, backgroundPlayback: false
+        ) == .keepInBackground)
+
+        pip.pictureInPictureController(controller, failedToStartPictureInPictureWithError: StartFailed())
+        #expect(!session.pictureInPictureShown)
+        #expect(PlaybackRules.liveLifecycleAction(
+            isSelected: true, appPhase: .background, started: true, sessionPhase: .playing,
+            pictureInPicture: session.pictureInPictureShown, backgroundPlayback: false
+        ) == .stop)
+        session.close()
     }
 
     private func make(linear: Bool = false) throws -> (PictureInPicture, AVPictureInPictureController, SpySource) {

@@ -64,6 +64,8 @@ final class RecordingSession {
     /// 端末が PiP に対応していれば作る (#48)。`nil` ならボタンを出さない
     private(set) var pictureInPicture: PictureInPicture?
     private(set) var pictureInPictureActive = false
+    /// 窓が出ているか、出し始めているか。裏の決まり (#32) はこちらで判断する (#31)
+    private(set) var pictureInPictureShown = false
     private var pictureInPictureEnabled = true
 
     private let baseURL: URL
@@ -1447,6 +1449,8 @@ extension RecordingSession: PictureInPicture.Source {
     func skipPictureInPicture(by seconds: Double) {
         skip(by: seconds)
     }
+
+    func pictureInPictureWillStart() {}
 
     func pictureInPictureDidChange(_ active: Bool) {
         pictureInPictureActive = active

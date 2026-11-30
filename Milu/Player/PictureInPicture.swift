@@ -19,6 +19,9 @@ final class PictureInPicture: NSObject {
         var pictureInPictureTimeRange: CMTimeRange { get }
         func setPictureInPicturePlaying(_ playing: Bool)
         func skipPictureInPicture(by seconds: Double)
+        /// 窓を出し始めた (ボタン・自動のどちらも)。始まるまでの間も窓ありとして裏で閉じない (#31)。
+        /// 始まらなかったときも `pictureInPictureDidChange(false)` が来る
+        func pictureInPictureWillStart()
         /// 窓に入った・出た。裏にいる間の映像の止め方が変わる (#32)
         func pictureInPictureDidChange(_ active: Bool)
     }
@@ -256,6 +259,7 @@ final class PictureInPicture: NSObject {
         var pictureInPictureTimeRange: CMTimeRange { get }
         func setPictureInPicturePlaying(_ playing: Bool)
         func skipPictureInPicture(by seconds: Double)
+        func pictureInPictureWillStart()
         func pictureInPictureDidChange(_ active: Bool)
     }
 
