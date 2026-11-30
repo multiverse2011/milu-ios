@@ -354,6 +354,28 @@ import Testing
         await session.close()
     }
 
+    @Test func streamClosedWithTheTailBufferedPlaysToTheEndWithoutReopening() async throws {
+        let transport = StubTransport { request in
+            request.url?.lastPathComponent == "playback"
+                ? reply(request, 200, Self.playbackJSON)
+                : reply(request, 200)
+        }
+        let (session, app) = try recordingSession(transport)
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        let generation = session.generation
+        // 尺 60 秒のうち、40 秒の所で最後まで受け取り終えて閉じた (#39)
+        report(40, to: session, buffered: 19)
+        session.handleFinish(empty: false)
+        #expect(session.phase != .reconnecting)
+        report(50, to: session, buffered: 9)
+        #expect(!session.finished)
+        report(59, to: session, buffered: 0, recordingEndDrained: true)
+        #expect(session.finished)
+        #expect(session.generation == generation)
+        await session.close()
+    }
+
     @Test func initialChaptersAreRetriedAfterFailure() async throws {
         let attempts = Box(0)
         let transport = StubTransport { request in

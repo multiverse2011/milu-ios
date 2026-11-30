@@ -57,6 +57,32 @@ import Testing
         #expect(policy.handle(.closed, position: 1784, duration: 1790) == [.reopen(from: 1784, after: 0)])
     }
 
+    @Test func closedJudgesTheEndByWhatWasReceivedNotByThePlayhead() {
+        // 末尾で閉じた瞬間、端末は 10 秒以上先読みしている (#39)
+        var policy = policy()
+        #expect(policy.handle(.closed, position: 1775, duration: 1790, received: 1789) == [.end])
+        var early = self.policy()
+        #expect(early.handle(.closed, position: 1775, duration: 1790, received: 1780)
+            == [.reopen(from: 1775, after: 0)])
+    }
+
+    @Test func closedAgainAtTheSameReceivedEndFinishes() {
+        // 尺がファイルの最後のコマより長い録画。開き直しても同じ所まで受け取って閉じる (#39)
+        var policy = policy()
+        #expect(policy.handle(.closed, position: 1797, duration: 1830, received: 1815)
+            == [.reopen(from: 1797, after: 0)])
+        #expect(policy.handle(.closed, position: 1806, duration: 1830, received: 1815.4) == [.end])
+    }
+
+    @Test func closedAtDifferentReceivedEndsKeepsReopening() {
+        // 途中でサーバが変換を止めたときは、これまでどおり開き直す
+        var policy = policy()
+        #expect(policy.handle(.closed, position: 600, duration: 1790, received: 610)
+            == [.reopen(from: 600, after: 0)])
+        #expect(policy.handle(.closed, position: 900, duration: 1790, received: 912)
+            == [.reopen(from: 900, after: 0)])
+    }
+
     @Test func failuresBackOffToOneTwoFourEightTen() {
         var policy = policy()
         let failure = RecordingEvent.failed(status: 500, message: nil, errorCode: nil)

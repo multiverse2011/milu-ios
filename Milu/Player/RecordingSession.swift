@@ -1004,7 +1004,8 @@ final class RecordingSession {
         }
         let actions = empty
             ? policy.handle(.empty, position: position, duration: duration)
-            : policy.handle(.closed, position: position, duration: duration)
+            : policy.handle(.closed, position: position, duration: duration,
+                            received: position + rendererState.buffered)
         if actions == [.end] {
             // HTTP の終端が、バッファの再生や最初のコマの通知より先に届くことがある。
             drainingRecordingEnd = true
