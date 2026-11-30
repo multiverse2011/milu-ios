@@ -63,6 +63,7 @@ struct PlaybackStatsSettings: View {
     @AppStorage(PlaybackStatsPreferences.enabledKey) private var enabled = false
     @AppStorage(PlaybackStatsPreferences.cornerKey) private var corner = PlaybackStatsPreferences.Corner.topLeft
     @AppStorage(PlaybackStatsPreferences.textSizeKey) private var textSize = PlaybackStatsPreferences.TextSize.medium
+    @AppStorage(SyncRecord.enabledKey) private var syncRecord = false
 
     /// 設定のトップには行だけを置き、3 項目は一段下の画面に出す (#29)。
     var body: some View {
@@ -81,7 +82,7 @@ struct PlaybackStatsSettings: View {
         }
     }
 
-    private var items: some View {
+    @ViewBuilder private var items: some View {
         Section {
             Toggle("再生の統計を表示する", isOn: $enabled)
             Picker("統計の表示位置", selection: $corner) {
@@ -94,6 +95,20 @@ struct PlaybackStatsSettings: View {
                     Text(size.title).tag(size)
                 }
             }
+        }
+        Section {
+            Toggle("再生中の同期を記録する", isOn: $syncRecord)
+            #if os(tvOS)
+            NavigationLink("診断ログを見る") {
+                TVDiagnosticLogView()
+            }
+            #else
+            ShareLink(item: DiagnosticLogFile(), preview: SharePreview("診断ログ")) {
+                Text("診断ログを書き出す")
+            }
+            #endif
+        } footer: {
+            Text("同期の記録をオンにすると、再生中 5 秒ごとに映像と音の時刻をログに残します。診断ログには、起動してからのログが入ります。")
         }
     }
 }

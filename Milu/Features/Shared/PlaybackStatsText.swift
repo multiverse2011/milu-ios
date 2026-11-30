@@ -26,6 +26,7 @@ extension PlaybackStats {
             row(String(localized: "映さず捨てたコマ"), String(droppedVideoFrames)),
             row(String(localized: "音声"), audioCodec ?? "—", channelText, sampleRateText),
             row(String(localized: "音声レンダラ"), audioStateText),
+            row(String(localized: "映像と音の差"), milliseconds(avOffset, signed: true), outputLatencyText),
             row(String(localized: "受信量"), receivedBytesText),
             row("generation / videoEpoch", "\(generation) / \(videoEpoch)")
         ]
@@ -50,6 +51,10 @@ extension PlaybackStats {
 
     private var maximumVideoDelayText: String {
         String(localized: "最大 \(milliseconds(maxVideoDelay))")
+    }
+
+    private var outputLatencyText: String {
+        String(localized: "出力遅延 \(milliseconds(audioOutputLatency))")
     }
 
     private var receivedBytesText: String {

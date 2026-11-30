@@ -117,6 +117,35 @@ private final class MediaRendererBundleToken {}
         #expect(abs(state.frameRate - expected) < 0.01, "frameRate=\(state.frameRate) expected=\(expected)")
     }
 
+    /// 同期の記録をオンにすると、統計を出していなくても再生中に sync の行がログに出る (#34)
+    @Test func logsSyncRecordWhileEnabled() async throws {
+        UserDefaults.standard.set(true, forKey: SyncRecord.enabledKey)
+        defer { UserDefaults.standard.removeObject(forKey: SyncRecord.enabledKey) }
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        defer { renderer.stop() }
+
+        let before = DiagnosticLog.lines().filter { $0.contains("] notice sync clock=") }.count
+        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(samples))
+        }
+        var lines: [String] = []
+        // 集め始めてから SyncRecord.interval 秒後に最初の行が出る
+        for _ in 0..<80 {
+            try? await Task.sleep(for: .milliseconds(100))
+            lines = DiagnosticLog.lines().filter { $0.contains("] notice sync clock=") }
+            if lines.count > before { break }
+        }
+        let line = try #require(lines.last)
+        #expect(lines.count > before)
+        #expect(line.contains(" rate=1.00 av="))
+        #expect(!line.contains("videoTB=- "))
+        #expect(!line.contains("videoLead=- "))
+        #expect(!line.contains("audioLead=- "))
+    }
+
     @Test func sendsPlaybackStatsOnlyWhenEnabled() async throws {
         @MainActor final class Box {
             var states: [RendererState] = []
@@ -150,6 +179,7 @@ private final class MediaRendererBundleToken {}
         #expect(enabled.sampleRate == audio.sampleRate)
         #expect(enabled.audioState != .failed)
         #expect(enabled.audioState != .waiting)
+        #expect(enabled.avOffset != nil)
         #expect(enabled.buffered > 0)
         #expect(enabled.decodeQueueCount > 0)
 
