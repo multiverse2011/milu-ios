@@ -3413,22 +3413,6 @@
         }
       }
     },
-    "いま選んでいる局" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Selected station"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "いま選んでいる局"
-          }
-        }
-      }
-    },
     "● 録画" : {
       "localizations" : {
         "en" : {
