@@ -82,6 +82,8 @@ final class RecordingSession {
     /// 「最初から」で開くときの位置 (秒)。`nil` なら `resumeMs` から
     private let startFrom: Double?
     private var policy: RecordingPlaybackPolicy
+    /// 世代をまたいで、これまで受け取った映像の一番先 (秒)。シークでも消さない
+    private var furthestReceived: Double = 0
     private var playback: Playback?
     private var offer: Offer?
     private let playbackStatsCollection = PlaybackStatsCollection()
@@ -813,7 +815,9 @@ final class RecordingSession {
         return components.url
     }
 
-    private func openStream(from: Double) {
+    /// `keepsReceivedEnd` は自動の開き直しだけが立てる。ほかの開き方 (利用者の操作・再開など) では、
+    /// 前に閉じたときの受け取り位置と比べない
+    private func openStream(from: Double, keepsReceivedEnd: Bool = false) {
         guard !closed, stop == nil else { return }
         cancelTrial()
         let url: URL
@@ -831,13 +835,14 @@ final class RecordingSession {
             url = stream
         }
         let loader = makeLoader(url: url, holding: false)
-        attach(loader, from: from)
+        attach(loader, from: from, keepsReceivedEnd: keepsReceivedEnd)
         startStream(loader)
     }
 
     /// 前の接続を止めてレンダラを `from` から作り直し、`loader` をいまの接続にする
-    private func attach(_ loader: StreamLoader, from: Double) {
+    private func attach(_ loader: StreamLoader, from: Double, keepsReceivedEnd: Bool = false) {
         generation += 1
+        if !keepsReceivedEnd { policy.forgetReceivedEnd() }
         chaseCloseTask?.cancel()
         chaseCloseTask = nil
         connectionTask?.cancel()
@@ -1004,7 +1009,8 @@ final class RecordingSession {
         }
         let actions = empty
             ? policy.handle(.empty, position: position, duration: duration)
-            : policy.handle(.closed, position: position, duration: duration)
+            : policy.handle(.closed, position: position, duration: duration,
+                            received: receivedThrough)
         if actions == [.end] {
             // HTTP の終端が、バッファの再生や最初のコマの通知より先に届くことがある。
             drainingRecordingEnd = true
@@ -1012,6 +1018,15 @@ final class RecordingSession {
             return
         }
         apply(actions)
+    }
+
+    /// 受け取り終えた位置 (位置 + 先読み)。この世代で映像を受け取ったと分かる状態がまだないときは、
+    /// これまで受け取った一番先より後ろ (そこに映像が無い) ならいまの位置、手前なら分からないので `nil`
+    private var receivedThrough: Double? {
+        if rendererState.isPlaying || rendererState.buffered > 0 {
+            return position + rendererState.buffered
+        }
+        return position > furthestReceived ? position : nil
     }
 
     /// 追っかけが閉じた (番組が替わった・録り終えた)。届いたぶんを観てから状態を見る (3.3)
@@ -1037,6 +1052,7 @@ final class RecordingSession {
             finishPlayback()
             return
         }
+        // received は渡さない。録画中は同じ所で閉じても終わりではない
         apply(policy.handle(.closed, position: position, duration: duration))
     }
 
@@ -1078,7 +1094,7 @@ final class RecordingSession {
             }
             guard !Task.isCancelled, let self, !self.closed, self.generation == scheduled else { return }
             self.connectionTask = nil
-            self.openStream(from: from)
+            self.openStream(from: from, keepsReceivedEnd: true)
         }
         overlayTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
@@ -1143,6 +1159,9 @@ final class RecordingSession {
         var current = state
         if !playbackStatsCollection.isEnabled { current.playbackStats = nil }
         rendererState = current
+        if state.isPlaying || state.buffered > 0 {
+            furthestReceived = max(furthestReceived, state.position + state.buffered)
+        }
         let now = Date()
         // 映像の形式が決まったら、テレビのモードを映像に合わせる (3.3・Apple TV)
         DisplayMode.apply(format: state.format, frameRate: state.frameRate)
@@ -1223,7 +1242,7 @@ final class RecordingSession {
             let wasPlaying = isPlaying
             isPlaying = false
             pendingPause = !wasPlaying
-            openStream(from: position)
+            openStream(from: position, keepsReceivedEnd: true)
             // openStream は印を戻すので、この穴のぶんはここで立て直す (穴 1 回につき 1 回)
             reopenedForVideoGap = true
             return
