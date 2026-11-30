@@ -332,6 +332,14 @@ struct PlaybackRulesTests {
         ) == .activate)
     }
 
+    @Test func startsPictureInPictureAutomaticallyOnlyWhenBothAreOn() {
+        // バックグラウンド再生がオフなら、裏へ回ったときの「止める」と競合しないよう自動の窓は使わない (#31)
+        #expect(PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: true, backgroundPlayback: true))
+        #expect(!PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: true, backgroundPlayback: false))
+        #expect(!PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: false, backgroundPlayback: true))
+        #expect(!PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: false, backgroundPlayback: false))
+    }
+
     @Test func playbackPreferencesDefaultToOn() throws {
         let defaults = try #require(UserDefaults(suiteName: "PlaybackPreferences-\(UUID().uuidString)"))
         // 既定はオンで、今までと同じ動き (#31)

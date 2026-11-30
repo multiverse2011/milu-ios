@@ -28,6 +28,81 @@ struct PictureInPictureTests {
         func pictureInPictureDidChange(_ active: Bool) { events.append("didChange(\(active))") }
     }
 
+    private func makeDefaults(pictureInPicture: Bool?, backgroundPlayback: Bool?) -> UserDefaults {
+        let name = "PictureInPictureTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        if let pictureInPicture { defaults.set(pictureInPicture, forKey: PlaybackPreferences.pictureInPictureKey) }
+        if let backgroundPlayback { defaults.set(backgroundPlayback, forKey: PlaybackPreferences.backgroundPlaybackKey) }
+        return defaults
+    }
+
+    /// 設定のボタンと自動の窓 (#31)。nil は未設定 (既定はオン)
+    @Test(arguments: [
+        (nil, nil, true, true),
+        (false, nil, false, false),
+        (nil, false, true, false),
+    ] as [(Bool?, Bool?, Bool, Bool)])
+    func recordingFollowsPictureInPicturePreference(
+        pictureInPicture: Bool?, backgroundPlayback: Bool?, button: Bool, automatic: Bool
+    ) async throws {
+        let recording = try JSONDecoder().decode(Recording.self, from: Data("""
+        {"id":1,"title":"番組","name":"番組","serviceId":10,"serviceName":"局",
+         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":null,"watchedAt":null,
+         "recording":false,"chase":null,"cmReliable":false,"poster":null,
+         "files":[],"audio":"","audios":[]}
+        """.utf8))
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: recording,
+            playable: [.h264],
+            app: nil,
+            defaults: makeDefaults(pictureInPicture: pictureInPicture, backgroundPlayback: backgroundPlayback),
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { _ in }
+        )
+        // 接続先が無いので開けずに止まるが、窓の用意は済んでいる
+        await session.start()
+        let pip = try #require(session.pictureInPicture)
+        #expect(session.canPictureInPicture == button)
+        #expect(pip.startsAutomatically == automatic)
+        await session.close()
+    }
+
+    /// ライブは選局のたびに設定を読み直す (#31)
+    @Test func liveRereadsPictureInPicturePreferenceOnOpen() throws {
+        let defaults = makeDefaults(pictureInPicture: nil, backgroundPlayback: nil)
+        let session = PlaybackSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            onInvalidToken: { _ in },
+            onNeedsPairing: { _ in },
+            startLoader: { _ in },
+            appIsBackground: { false }
+        )
+        session.setUp()
+        let pip = try #require(session.pictureInPicture)
+        #expect(session.canPictureInPicture)
+        #expect(pip.startsAutomatically)
+
+        let service = try JSONDecoder().decode(Service.self, from: Data("""
+        {"id":101,"type":"GR","name":"局","remoteControlKey":1,"logo":null,
+         "live":"/api/services/101/live","airing":true,"video":true,"now":null}
+        """.utf8))
+        defaults.set(false, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        session.open(service, liveCodecs: [.h264])
+        #expect(session.canPictureInPicture)
+        #expect(!pip.startsAutomatically)
+
+        defaults.set(false, forKey: PlaybackPreferences.pictureInPictureKey)
+        session.open(service, liveCodecs: [.h264])
+        #expect(!session.canPictureInPicture)
+        session.close()
+    }
+
     private func make(linear: Bool = false) throws -> (PictureInPicture, AVPictureInPictureController, SpySource) {
         let source = SpySource()
         let layer = AVSampleBufferDisplayLayer()

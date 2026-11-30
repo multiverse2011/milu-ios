@@ -620,13 +620,41 @@ import Testing
         await session.close()
     }
 
-    @Test func pictureInPictureOffHidesTheButton() async throws {
-        let (session, _, app, defaults) = try makeRungSession(kind: .recording)
-        defer { withExtendedLifetime(app) {} }
-        defaults.set(false, forKey: PlaybackPreferences.pictureInPictureKey)
+    /// 初回の読み込み (playback の GET) の最中に裏へ回ったら、読み終えても裏では開かない。戻ったときに 1 回だけ開く (#31)
+    @Test(arguments: [true, false])
+    func backgroundDuringFirstLoadDoesNotOpenUntilReturn(backgroundPlayback: Bool) async throws {
+        let holder = Box<RecordingSession?>(nil)
+        let transport = StubTransport { request in
+            if request.url?.lastPathComponent == "playback" {
+                await MainActor.run { holder.value?.enterBackground() }
+                return reply(request, 200, Self.playbackJSON)
+            }
+            return reply(request, 200)
+        }
+        let (app, defaults) = makeApp(transport)
+        defaults.set(backgroundPlayback, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        let loaders = Loaders()
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: try makeRecording(),
+            playable: [.h264],
+            app: app,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { loaders.all.append($0) }
+        )
+        holder.value = session
         await session.start()
-        // 設定で切ったら、窓のボタンを出さない (#31)
-        #expect(!session.canPictureInPicture)
+        #expect(session.inBackground)
+        #expect(loaders.all.isEmpty)
+        #expect(session.phase == .paused)
+
+        session.enterForeground()
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        // 読み込み中に裏へ回ったので、オンなら再生し、オフなら一時停止のまま
+        #expect(session.isPlaying == backgroundPlayback)
         await session.close()
     }
 

@@ -273,6 +273,11 @@ enum PlaybackRules {
 
     // MARK: ピクチャ・イン・ピクチャ (#48)
 
+    /// ホームへ戻ったときに自動で窓にするか (#31)
+    nonisolated static func startsPictureInPictureAutomatically(pictureInPicture: Bool, backgroundPlayback: Bool) -> Bool {
+        pictureInPicture
+    }
+
     /// 窓に出す観られる範囲。ライブは終わりが無い。始まりは 0
     /// (負の無限を入れると start + duration が NaN になり得る)
     nonisolated static let livePictureInPictureTimeRange = CMTimeRange(start: .zero, duration: .positiveInfinity)
