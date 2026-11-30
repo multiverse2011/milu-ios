@@ -237,7 +237,7 @@ final class RecordingSession {
                 finish(.noPlayableFormat, retry: false)
                 return
             }
-            Self.logger.info("recording open id=\(self.recording.id, privacy: .public) from=\(self.position, privacy: .public)")
+            Self.logger.notice("recording open id=\(self.recording.id, privacy: .public) from=\(self.position, privacy: .public)")
             // 読み込み中に裏へ回って閉じていたら、ここでは開かず戻ったときに開く (#31)
             if !pendingSeekOnReturn {
                 openStream(from: position)
@@ -274,7 +274,7 @@ final class RecordingSession {
         )
         duration = scheduledDuration
         position = startFrom ?? RecordingRules.startPosition(resumeMs: recording.resumeMs)
-        Self.logger.info("chase open id=\(self.recording.id, privacy: .public) from=\(self.position, privacy: .public)")
+        Self.logger.notice("chase open id=\(self.recording.id, privacy: .public) from=\(self.position, privacy: .public)")
         await reloadStatus()
         guard !closed else { return }
         // 開いたときの見積り: 録画の先頭からの経過時間 (予定の長さで頭打ち)。
@@ -333,7 +333,7 @@ final class RecordingSession {
                 if scheduledDuration == 0 { scheduledDuration = duration }
             }
         } catch {
-            Self.logger.info("recording status failed: \(error.localizedDescription, privacy: .public)")
+            Self.logger.notice("recording status failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -343,6 +343,7 @@ final class RecordingSession {
     func enterBackground() {
         guard !inBackground else { return }
         inBackground = true
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) enter background phase=\(String(describing: self.phase), privacy: .public) pipShown=\(self.pictureInPictureShown, privacy: .public)")
         videoEpoch += 1
         UIApplication.shared.isIdleTimerDisabled = false
         if RecordingRules.shouldCloseOnBackground(
@@ -368,6 +369,7 @@ final class RecordingSession {
             togglePlay()
         }
         guard phase == .paused || phase == .loading || phase == .reconnecting else { return }
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) close for background pipShown=\(self.pictureInPictureShown, privacy: .public) backgroundPlayback=\(!pauses, privacy: .public)")
         if !wasPlaying {
             sendResume(at: position)
         }
@@ -393,6 +395,7 @@ final class RecordingSession {
     func enterForeground() {
         guard inBackground else { return }
         inBackground = false
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) enter foreground phase=\(String(describing: self.phase), privacy: .public)")
         videoEpoch += 1
         applyVideoState()
         if isPlaying {
@@ -410,6 +413,7 @@ final class RecordingSession {
     /// サーバが応答しなくても 2 秒で閉じる (一覧の読み直しは resume のあと)
     func close() async {
         guard !closed else { return }
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) close at \(self.position, privacy: .public)")
         closed = true
         cancelTrial()
         generation += 1
@@ -526,7 +530,7 @@ final class RecordingSession {
         // 最初のコマより前に動かしたときは、止めずにその位置から映す
         pendingPause = firstFrameSeen && !wasPlaying
         position = clamped
-        Self.logger.info("\(self.isChase ? "chase" : "recording") seek to \(clamped, privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) seek to \(clamped, privacy: .public)")
         openStream(from: clamped)
         if nowPlaying.currentOwner == nowPlayingID {
             publishNowPlaying(isPlaying: !pendingPause)
@@ -594,7 +598,7 @@ final class RecordingSession {
         trialFrom = position
         let trial = makeLoader(url: url, holding: true)
         trialLoader = trial
-        Self.logger.info("\(self.isChase ? "chase" : "recording") try rung=\(rung, privacy: .public) from=\(self.trialFrom, privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) try rung=\(rung, privacy: .public) from=\(self.trialFrom, privacy: .public)")
         startStream(trial)
     }
 
@@ -610,7 +614,7 @@ final class RecordingSession {
     private func adoptTrial(_ trial: StreamLoader, codec: String?) {
         trialLoader = nil
         committedRung = selectedRung
-        Self.logger.info("\(self.isChase ? "chase" : "recording") switch rung=\(self.committedRung, privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) switch rung=\(self.committedRung, privacy: .public)")
         let wasPlaying = isPlaying
         isPlaying = false
         pendingPause = !wasPlaying
@@ -624,7 +628,7 @@ final class RecordingSession {
     private func rejectTrial(_ trial: StreamLoader, reason: String) {
         trial.cancel()
         trialLoader = nil
-        Self.logger.info("\(self.isChase ? "chase" : "recording") rung=\(self.selectedRung, privacy: .public) refused (\(reason, privacy: .public)); keep rung=\(self.committedRung, privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) rung=\(self.selectedRung, privacy: .public) refused (\(reason, privacy: .public)); keep rung=\(self.committedRung, privacy: .public)")
         selectedRung = committedRung
     }
 
@@ -867,7 +871,7 @@ final class RecordingSession {
         pictureInPictureAnchor = isChase ? from : 0
         renderer?.reset(live: false, from: from, ruler: !isChase, generation: generation, loader: loader)
         rebuildCaptions()
-        Self.logger.info("\(self.isChase ? "chase" : "recording") stream from=\(from, privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) stream from=\(from, privacy: .public)")
         self.loader = loader
     }
 
@@ -952,6 +956,7 @@ final class RecordingSession {
         if failure.status == 401 {
             switch failure.errorCode {
             case "invalid_token":
+                Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) invalid token: reopen without it from=\(self.position, privacy: .public)")
                 app?.discardToken(for: baseURL)
                 token = nil
                 openStream(from: position)
@@ -964,6 +969,7 @@ final class RecordingSession {
         if isChase, failure.status == 404 {
             // 録り始めたばかりで何も録れていないことがある。2 秒おきに 3 回まで (3.3)
             chase404Count += 1
+            Self.logger.notice("chase not found count=\(self.chase404Count, privacy: .public) position=\(self.position, privacy: .public)")
             if chase404Count <= 3 {
                 scheduleReopen(from: position, after: 2)
             } else {
@@ -976,12 +982,7 @@ final class RecordingSession {
             streamClosed = true
             return
         }
-        let actions = policy.handle(
-            .failed(status: failure.status, message: failure.message, errorCode: failure.errorCode),
-            position: position,
-            duration: duration
-        )
-        apply(actions)
+        apply(decide(.failed(status: failure.status, message: failure.message, errorCode: failure.errorCode)))
     }
 
     func handleFinish(empty: Bool) {
@@ -994,7 +995,7 @@ final class RecordingSession {
             chaseCloseTask?.cancel()
             if empty {
                 // 200 のまま中身が空。3 回まで開き直し、だめなら止める (3.3)
-                apply(policy.handle(.empty, position: position, duration: duration))
+                apply(decide(.empty))
                 return
             }
             chaseCloseTask = Task { [weak self] in
@@ -1008,9 +1009,8 @@ final class RecordingSession {
             return
         }
         let actions = empty
-            ? policy.handle(.empty, position: position, duration: duration)
-            : policy.handle(.closed, position: position, duration: duration,
-                            received: receivedThrough)
+            ? decide(.empty)
+            : decide(.closed, received: receivedThrough)
         if actions == [.end] {
             // HTTP の終端が、バッファの再生や最初のコマの通知より先に届くことがある。
             drainingRecordingEnd = true
@@ -1053,7 +1053,15 @@ final class RecordingSession {
             return
         }
         // received は渡さない。録画中は同じ所で閉じても終わりではない
-        apply(policy.handle(.closed, position: position, duration: duration))
+        apply(decide(.closed))
+    }
+
+    /// 方針に出来事を渡し、方針が決めた開き直し・終わりを引き金と一緒に書き出しに残す (#40)。
+    /// received=none は受け取り終えた位置を方針に渡していない (終わりの判定に使わない) こと
+    private func decide(_ event: RecordingEvent, received: Double? = nil) -> [RecordingAction] {
+        let actions = policy.handle(event, position: position, duration: duration, received: received)
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) \(String(describing: event), privacy: .public) position=\(self.position, privacy: .public) received=\(received.map { "\($0)" } ?? "none", privacy: .public) duration=\(self.duration, privacy: .public) -> \(String(describing: actions), privacy: .public)")
+        return actions
     }
 
     private func apply(_ actions: [RecordingAction]) {
@@ -1121,7 +1129,7 @@ final class RecordingSession {
         nowPlaying.clear(owner: nowPlayingID)
         UIApplication.shared.isIdleTimerDisabled = false
         DisplayMode.reset()
-        Self.logger.info("\(self.isChase ? "chase" : "recording") stop \(String(describing: reason), privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) stop \(String(describing: reason), privacy: .public)")
     }
 
     private func finishPlayback() {
@@ -1144,7 +1152,7 @@ final class RecordingSession {
         UIApplication.shared.isIdleTimerDisabled = false
         DisplayMode.reset()
         sendResume(at: max(position, duration))
-        Self.logger.info("\(self.isChase ? "chase" : "recording") ended id=\(self.recording.id, privacy: .public)")
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) ended id=\(self.recording.id, privacy: .public)")
     }
 
     // MARK: - レンダラの状態
@@ -1211,7 +1219,7 @@ final class RecordingSession {
             if isPlaying, speed > 1,
                RecordingRules.caughtUp(position: position, recordedThrough: recordedThrough) {
                 setSpeed(1)
-                Self.logger.info("chase caught up: speed back to 1")
+                Self.logger.notice("chase caught up: speed back to 1")
             }
         }
 
@@ -1238,7 +1246,7 @@ final class RecordingSession {
                pictureInPicture: pictureInPictureActive,
                alreadyReopened: reopenedForVideoGap
            ) {
-            Self.logger.info("reopen for video gap pip=\(self.pictureInPictureActive, privacy: .public)")
+            Self.logger.notice("reopen for video gap pip=\(self.pictureInPictureActive, privacy: .public)")
             let wasPlaying = isPlaying
             isPlaying = false
             pendingPause = !wasPlaying
@@ -1250,13 +1258,13 @@ final class RecordingSession {
 
         if isPlaying, now.timeIntervalSince(lastProgressAt) >= 10 {
             lastProgressAt = now
-            apply(policy.handle(.stalled, position: position, duration: duration))
+            apply(decide(.stalled))
             return
         }
 
         if !firstFrameSeen, now.timeIntervalSince(lastProgressAt) >= 15 {
             lastProgressAt = now
-            apply(policy.handle(.stalled, position: position, duration: duration))
+            apply(decide(.stalled))
             return
         }
 
@@ -1268,9 +1276,9 @@ final class RecordingSession {
            !handledDecodeFailure {
             handledDecodeFailure = true
             if let codec = currentCodec ?? offer?.codec {
-                apply(policy.handle(.decodeFailed(codec: codec), position: position, duration: duration))
+                apply(decide(.decodeFailed(codec: codec)))
             } else {
-                apply(policy.handle(.stalled, position: position, duration: duration))
+                apply(decide(.stalled))
             }
             return
         }
@@ -1472,6 +1480,7 @@ extension RecordingSession: PictureInPicture.Source {
     }
 
     func pictureInPictureDidChange(_ active: Bool) {
+        Self.logger.notice("\(self.isChase ? "chase" : "recording", privacy: .public) pip active=\(active, privacy: .public)")
         pictureInPictureShown = active
         pictureInPictureActive = active
         guard inBackground else { return }

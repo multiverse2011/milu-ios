@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Testing
 @testable import Milu
 
@@ -373,6 +374,31 @@ import Testing
         session.handleFinish(empty: false)
         #expect(session.phase == .reconnecting)
         await waitUntil { session.generation != generation }
+    }
+
+    /// 方針が決めた開き直しが、引き金と位置つきで書き出しに残る (#40)
+    @Test func reopenDecisionIsWrittenToTheDiagnosticLog() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        // ほかのテストの行と分けるため、位置を一意にする
+        report(21.4375, to: session, buffered: 0.25)
+        session.handleFinish(empty: false)
+        let marker = "] notice recording closed position=21.4375"
+        var line: String?
+        for _ in 0..<80 where line == nil {
+            try? await Task.sleep(for: .milliseconds(100))
+            line = DiagnosticLog.lines().last { $0.contains(marker) }
+        }
+        let record = try #require(line)
+        #expect(record.contains("reopen(from: 21.4375"))
+        // シミュレータでは private の値も composedMessage に出るので、伏せ字にならないことは書式で見る
+        let entry = try OSLogStore(scope: .currentProcessIdentifier)
+            .getEntries(matching: NSPredicate(format: "subsystem == %@", DiagnosticLog.subsystem))
+            .compactMap { $0 as? OSLogEntryLog }
+            .last { $0.composedMessage.contains("recording closed position=21.4375") }
+        let format = try #require(entry?.formatString)
+        #expect(format.components(separatedBy: "%").dropFirst().allSatisfy { $0.hasPrefix("{public}") }, "\(format)")
+        await session.close()
     }
 
     @Test func streamClosedWithTheTailBufferedPlaysToTheEndWithoutReopening() async throws {

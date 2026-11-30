@@ -408,7 +408,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             audioSkipBefore = seconds
             pendingVideo.removeAll()
             setClockRate(1, time: CMTime(seconds: seconds, preferredTimescale: 600))
-            Self.logger.info("live catch-up resumed at \(seconds, privacy: .public)")
+            Self.logger.notice("live catch-up resumed at \(seconds, privacy: .public)")
         }
 
         // サーバが媒体を捨てた (続く 2 つの PTS が標本の長さ + 1 秒より離れた)
@@ -468,7 +468,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             started = true
             activateAudio()
             setClockRate(1, time: CMTime(seconds: startAt, preferredTimescale: 600))
-            Self.logger.info("play at \(startAt, privacy: .public)")
+            Self.logger.notice("play at \(startAt, privacy: .public)")
             report(force: true)
         }
     }
@@ -575,7 +575,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
                 videoTiming?.lateDrops += 1
                 return
             case .skipToKeyframe:
-                Self.logger.info("video behind by \(now - pts, privacy: .public)s: skip to next keyframe")
+                Self.logger.notice("video behind by \(now - pts, privacy: .public)s: skip to next keyframe")
                 videoTiming?.droppedVideoFrames += 1
                 videoTiming?.lateDrops += 1
                 videoTiming?.decodeLagSkips += 1
@@ -601,7 +601,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             reportVideoFailure(reason)
         case .cancelledDueToFlushRequiredToResume(let error):
             // 表示の層が flush を求めている (裏へ回る境目など)。次のキーフレームから映し直す
-            Self.logger.info("flush required: \(error.localizedDescription, privacy: .public)")
+            Self.logger.notice("flush required: \(error.localizedDescription, privacy: .public)")
             restartDecodeAtKeyframe(after: started ? synchronizer.currentTime().seconds : -.infinity)
         case .cancelledDueToError(let error):
             videoFailed = true
@@ -768,7 +768,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
                 awaitingKeyframe = true
                 skipVideoUntilKeyframe = true
                 setClockRate(0, time: synchronizer.currentTime())
-                Self.logger.info("live catch-up: waiting for a keyframe")
+                Self.logger.notice("live catch-up: waiting for a keyframe")
             case .setRate(let rate):
                 setClockRate(Float(rate), time: synchronizer.currentTime())
             case .keep:

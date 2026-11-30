@@ -173,7 +173,7 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
             return
         }
         statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-        Self.logger.info("stream response status=\(self.statusCode, privacy: .public)")
+        Self.logger.notice("stream response status=\(self.statusCode, privacy: .public)")
         if statusCode == 200 {
             receivedData = false
             let http = response as? HTTPURLResponse
@@ -211,7 +211,7 @@ nonisolated final class StreamLoader: NSObject, URLSessionDataDelegate, @uncheck
             return
         }
         if statusCode == 200 {
-            Self.logger.info("stream closed")
+            Self.logger.notice("stream closed")
             onFinish?(!receivedData)
         } else {
             let response = DenpaClient.errorResponse(errorBody)
