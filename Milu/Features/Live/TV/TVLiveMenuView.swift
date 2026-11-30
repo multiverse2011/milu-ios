@@ -219,8 +219,7 @@ struct TVLiveMenuView: View {
     }
 
     private func stationCard(_ service: Service) -> some View {
-        let isCurrent = service.id == model.current?.id
-        return Button {
+        Button {
             onSelect(service)
         } label: {
             VStack(alignment: .leading, spacing: 10) {
@@ -234,18 +233,11 @@ struct TVLiveMenuView: View {
                     TVServiceLogo(service: service, baseURL: baseURL, token: token)
                     Spacer(minLength: 8)
                     marks(service)
-                    if isCurrent {
-                        if model.isPlaybackOpen {
-                            Text("視聴中")
-                                .font(.caption.bold())
-                                .foregroundStyle(Color.accentColor)
-                        } else {
-                            // 枠の代わりの印。再生していない間は「いま選んである局」だけを示す
-                            Image(systemName: "play.tv.fill")
-                                .font(.system(size: 22, weight: .bold))
-                                .foregroundStyle(Color.accentColor)
-                                .accessibilityLabel(Text("いま選んでいる局"))
-                        }
+                    // 再生していないときの current は「前回の局」なので、印を出さない (#18)
+                    if service.id == model.current?.id && model.isPlaybackOpen {
+                        Text("視聴中")
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.accentColor)
                     }
                 }
                 Text(service.name)
