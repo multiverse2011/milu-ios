@@ -927,6 +927,46 @@ import Testing
         await session.close()
     }
 
+    /// 読み込み中に戻ってから再生→一時停止と押したら、読み終えて開いたときに一時停止になる (#35)
+    @Test(arguments: ["playback", "options", "1"])
+    func pauseWhileReturnedDuringFirstLoadOpensPaused(gate: String) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: true
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            session.togglePlay()
+            session.pause()
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        #expect(!session.isPlaying)
+        #expect(session.phase == .paused)
+        await session.close()
+    }
+
+    /// 追っかけの読み込み中に戻ってから段を選んでも、試しの接続を開かず、読み終えたときにその段で 1 本だけ開く (#35)
+    @Test(arguments: ["options", "1"])
+    func rungChosenWhileReturnedDuringChaseLoadOpensOnce(gate: String) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: true
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            session.selectRung(1)
+            #expect(session.currentStreamURL == nil)
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(loaders.all.count == 1)
+        #expect(params(loaders.all.last?.url)["rung"] == "1")
+        await session.close()
+    }
+
     /// 追っかけを途中から再開するとき、状態を読んでいる間の 10 秒戻しは、読み終えて開く位置に効く (#35)
     @Test func skipBackWhileLoadingChaseStatusMovesTheFirstOpen() async throws {
         let (session, loaders, transport, app) = try makeFirstLoadSession(

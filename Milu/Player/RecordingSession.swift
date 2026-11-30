@@ -414,6 +414,11 @@ final class RecordingSession {
         guard !finished, stop == nil else { return }
         pendingPause = pausedOnReturn
         pausedOnReturn = false
+        guard !loadingFirst else {
+            // 読み込みはまだ続いている。裏で書いた `.paused` のままだと、一時停止が捨てられ、段の選択が試しの接続を開く (#35)
+            phase = .loading
+            return
+        }
         openStream(from: position)
     }
 
