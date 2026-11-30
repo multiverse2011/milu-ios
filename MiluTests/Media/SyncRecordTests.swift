@@ -47,3 +47,22 @@ import Testing
         #expect(drift.sample(clock: 60, host: 10, rate: 1, generation: 1) == 0)
     }
 }
+
+@Suite struct RouteLineTests {
+    @Test func routeLineUsesMillisecondsAndReasonNames() {
+        let output = AudioOutput(latency: 0.016, route: "BluetoothA2DPOutput")
+        #expect(AudioSessionOwner.routeLine(reason: 1, output: output)
+            == "route changed reason=newDevice outLatency=+16.0ms route=BluetoothA2DPOutput")
+        #expect(AudioSessionOwner.routeLine(reason: 2, output: AudioOutput(latency: 0.005))
+            == "route changed reason=oldDeviceGone outLatency=+5.0ms route=-")
+        #expect(AudioSessionOwner.routeLine(reason: nil, output: output).hasPrefix("route changed reason=- "))
+        #expect(AudioSessionOwner.routeLine(reason: 99, output: output).hasPrefix("route changed reason=unknown(99) "))
+    }
+
+    @Test func legendDescribesTheRouteLineAndWhenNotToCompare() {
+        #expect(SyncRecord.legend.contains("# route changed の行"))
+        #expect(SyncRecord.legend.contains("end=1"))
+        #expect(SyncRecord.legend.contains("時計が止まった"))
+        #expect(!SyncRecord.legend.contains("映像が音より先へ進む"))
+    }
+}

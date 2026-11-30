@@ -46,8 +46,27 @@ nonisolated final class AudioSessionOwner: @unchecked Sendable {
     private func routeChanged(reason: UInt?) {
         let output = refreshOutput()
         guard UserDefaults.standard.bool(forKey: SyncRecord.enabledKey) else { return }
-        let line = "route changed reason=\(reason.map(String.init) ?? "-") outLatency=\(output.latency) route=\(output.route ?? "-")"
-        Self.logger.notice("\(line, privacy: .public)")
+        Self.logger.notice("\(Self.routeLine(reason: reason, output: output), privacy: .public)")
+    }
+
+    /// sync の行と同じ ms の形にする。理由は凡例 (`SyncRecord.legend`) と同じ名前で
+    static func routeLine(reason: UInt?, output: AudioOutput) -> String {
+        "route changed reason=\(reasonName(reason)) outLatency=\(SyncRecord.ms(output.latency)) route=\(output.route ?? "-")"
+    }
+
+    private static func reasonName(_ raw: UInt?) -> String {
+        guard let raw else { return "-" }
+        switch AVAudioSession.RouteChangeReason(rawValue: raw) {
+        case .newDeviceAvailable: return "newDevice"
+        case .oldDeviceUnavailable: return "oldDeviceGone"
+        case .categoryChange: return "categoryChange"
+        case .override: return "override"
+        case .wakeFromSleep: return "wakeFromSleep"
+        case .noSuitableRouteForCategory: return "noSuitableRoute"
+        case .routeConfigurationChange: return "configurationChange"
+        case .unknown: return "unknown"
+        default: return "unknown(\(raw))"
+        }
     }
 
     func activate() {

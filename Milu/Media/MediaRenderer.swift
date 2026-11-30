@@ -778,10 +778,12 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         report()
     }
 
-    /// 速さを変えたら、時計のずれの基準を取り直す
+    /// 速さを変えたら (一時停止も)、時計のずれの基準を取り直す
     private func setClockRate(_ rate: Float, time: CMTime) {
         synchronizer.setRate(rate, time: time)
         clockDrift.reset()
+        // 統計が次の tick まで前の区間の値を出さないように
+        latestClockDrift = nil
     }
 
     /// 同期の記録の設定を読み、切り替わったときだけカウンタを用意し直す

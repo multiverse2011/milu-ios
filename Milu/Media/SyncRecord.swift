@@ -70,8 +70,9 @@ nonisolated struct SyncRecord: Sendable {
         #   mode / gen / video / keyframeWait / end: 再生の種類、開き直しの番号、映像を層へ渡しているか (off は裏・PiP)、
         #     キーフレーム待ち、録画の終端まで受け取ったか。これらが変わった直後の行は比べない
         #   clock / rate: シンクロナイザの時刻 (音声の出力の時計で進む) と速さ
-        #   clockDrift: 時計の進み − 実時間 (CACurrentMediaTime) の進み × rate。速さ・開き直しのたびに 0 から数え直す。
-        #     負に広がるなら音声の時計が表示より遅く進んでいる (映像が音より先へ進む)、正ならその逆
+        #   clockDrift: 時計の進み − 実時間 (CACurrentMediaTime) の進み × rate。音声の時計と実時間の差で、
+        #     映像と音のどちらが先かを直接は表さない。負に広がるなら音声の時計が実時間より遅く、正なら速く進んでいる。
+        #     速さの変更・開き直し・時計が止まったとき (始まる前・音の不足) は 0 から数え直す
         #   videoLead: 最後に表示の層へ渡したコマの PTS − clock。普段は 0〜+500ms。負に沈んでいくなら映像が遅れていく
         #   enqueueLate: 最後のコマを層へ渡した瞬間の遅れ (間に合えば 0)
         #   lateDrops / otherDrops / skips: 遅れて捨てたコマ数 / それ以外で捨てたコマ数 (飛び直し・flush・追いつき・裏での間引き) /
@@ -79,14 +80,21 @@ nonisolated struct SyncRecord: Sendable {
         #   audioQueued: 音声のレンダラに積んだ先読み量 (最後の標本の終わり − clock)。遅れではない。0 付近なら音が足りていない
         #   audioDiscont: 渡した音声の標本どうしの PTS の穴 (正)・重なり (負) の累計。ソースの不連続で、鳴る音の遅れではない
         #   outLatency / route: AVAudioSession の出力の遅延と出力先の種類
-        # 読み方: 続けて並ぶ行で値が離れていくかを見る。シーク・開き直し (gen が変わる)・速さの変更の直後の 1 行は無視する
+        # route changed の行 (同期の記録がオンのとき、出力先が変わった瞬間に 1 行)
+        #   reason: 変わった理由 (newDevice = 機器がつながった、oldDeviceGone = 外れた、categoryChange、override、
+        #     wakeFromSleep、noSuitableRoute、configurationChange)。outLatency / route は変わったあとの値
+        # 読み方: 続けて並ぶ行で値が離れていくかを見る。映像と音のどちらが先かは、映像側の videoLead / enqueueLate / lateDrops と、
+        #   音声側の clockDrift / outLatency / route の変化を合わせて見る。
+        #   次の行は比べない: シーク・開き直し (gen が変わる)・速さの変更・時計が止まった直後の 1 行、route changed の直後の 1 行、
+        #   end=1 の行と終端のあと (受け取り終えたので videoLead / audioQueued が負になるのは正常)
         """
+
 
     private static func seconds(_ value: Double) -> String {
         value.isFinite ? format(value, specifier: "%.3f") : "-"
     }
 
-    private static func ms(_ value: Double?) -> String {
+    static func ms(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "-" }
         return format(value * 1000, specifier: "%+.1f") + "ms"
     }

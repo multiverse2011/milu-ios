@@ -225,10 +225,14 @@ private final class MediaRendererBundleToken {}
             duration: keyframe.duration, isKeyframe: true, data: keyframe.data
         )
         MediaQueue.media.sync { renderer.handle(.samples([future])) }
+        await waitUntil { box.states.contains { $0.playbackStats?.clockDrift != nil } }
+        #expect(box.states.contains { $0.playbackStats?.clockDrift != nil })
         renderer.pause(generation: 2)
         await waitUntil { box.states.contains { $0.generation == 2 } }
         let paused = try #require(box.states.first { $0.generation == 2 }?.playbackStats)
         #expect(paused.rate == 0)
+        // 一時停止の前の区間の時計のずれを持ち込まない
+        #expect(paused.clockDrift == nil)
         #expect(paused.presentedPTS == nil)
         #expect(paused.audioState == .waiting)
         #expect(paused.droppedVideoFrames > enabled.droppedVideoFrames)
