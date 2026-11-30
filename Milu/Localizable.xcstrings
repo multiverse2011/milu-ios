@@ -1661,12 +1661,22 @@
         }
       }
     },
-    "同期の記録をオンにすると、再生中 5 秒ごとに映像と音の時刻をログに残します。診断ログには、起動してからのログが入ります。" : {
+    "同期の記録をオンにすると、再生中は約 5 秒ごとに映像と音の時刻をログに残します。診断ログでは、起動後に残っているログのうち直近 500 行を新しい順に読めます。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When A/V sync recording is on, the video and audio timing is logged every 5 seconds during playback. The diagnostic log contains the app's log since launch."
+            "value" : "When A/V sync recording is on, the video and audio timing is logged about every 5 seconds during playback. The diagnostic log shows the latest 500 lines still kept since launch, newest first."
+          }
+        }
+      }
+    },
+    "同期の記録をオンにすると、再生中は約 5 秒ごとに映像と音の時刻をログに残します。診断ログには、起動後に残っているログが入ります (古いものは消えていることがあります)。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When A/V sync recording is on, the video and audio timing is logged about every 5 seconds during playback. The diagnostic log contains the log still kept since launch (older lines may have been discarded)."
           }
         }
       }
@@ -2031,16 +2041,6 @@
         }
       }
     },
-    "映像と音の差" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A/V Offset"
-          }
-        }
-      }
-    },
     "映像のない録画は再生できません。" : {
       "localizations" : {
         "en" : {
@@ -2097,6 +2097,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Period Drama"
+          }
+        }
+      }
+    },
+    "時計のずれ (音声 − 実時間)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clock drift (audio − real time)"
           }
         }
       }

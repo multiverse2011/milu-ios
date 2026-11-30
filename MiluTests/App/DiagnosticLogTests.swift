@@ -30,6 +30,8 @@ import Testing
         #expect(line.hasSuffix(" [playback] notice ?token=<redacted>"))
         let text = DiagnosticLog.text(lines: [line], version: "1.0 (1)")
         #expect(text.hasPrefix("Milu 1.0 (1)\n"))
+        #expect(text.contains("\n\(DiagnosticLog.machine) "))
+        #expect(text.contains(SyncRecord.legend))
         #expect(text.hasSuffix(line + "\n"))
     }
 }

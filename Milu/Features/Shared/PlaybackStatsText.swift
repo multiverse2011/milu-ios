@@ -26,7 +26,7 @@ extension PlaybackStats {
             row(String(localized: "映さず捨てたコマ"), String(droppedVideoFrames)),
             row(String(localized: "音声"), audioCodec ?? "—", channelText, sampleRateText),
             row(String(localized: "音声レンダラ"), audioStateText),
-            row(String(localized: "映像と音の差"), milliseconds(avOffset, signed: true), outputLatencyText),
+            row(String(localized: "時計のずれ (音声 − 実時間)"), milliseconds(clockDrift, signed: true), outputLatencyText),
             row(String(localized: "受信量"), receivedBytesText),
             row("generation / videoEpoch", "\(generation) / \(videoEpoch)")
         ]

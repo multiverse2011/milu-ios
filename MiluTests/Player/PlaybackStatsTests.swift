@@ -83,11 +83,11 @@ import Testing
         #expect(text.contains("受信量  —\n"))
     }
 
-    @Test func displayTextShowsAudioVideoOffsetAndOutputLatency() {
+    @Test func displayTextShowsClockDriftAndOutputLatency() {
         var stats = PlaybackStats(mode: .recording, clock: 1)
-        #expect(stats.displayText.contains("映像と音の差  —  出力遅延 —\n"))
-        stats.avOffset = -0.032
+        #expect(stats.displayText.contains("時計のずれ (音声 − 実時間)  —  出力遅延 —\n"))
+        stats.clockDrift = -0.032
         stats.audioOutputLatency = 0.0124
-        #expect(stats.displayText.contains("映像と音の差  -32 ms  出力遅延 12 ms\n"))
+        #expect(stats.displayText.contains("時計のずれ (音声 − 実時間)  -32 ms  出力遅延 12 ms\n"))
     }
 }

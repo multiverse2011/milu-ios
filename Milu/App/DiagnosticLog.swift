@@ -3,11 +3,12 @@ import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 起動からのアプリのログ (subsystem `com.ayushio.milu`) をテキストにする (#34)。
+/// 起動後に残っているアプリのログ (subsystem `com.ayushio.milu`) をテキストにする (#34)。
+/// .info はメモリ上にしか残らないので、古い行は消えていることがある
 nonisolated enum DiagnosticLog {
     static let subsystem = "com.ayushio.milu"
 
-    /// 起動からの行を古い順に。読めなければ理由の 1 行だけを返す
+    /// 残っている行を古い順に。読めなければ理由の 1 行だけを返す
     static func lines() -> [String] {
         do {
             let store = try OSLogStore(scope: .currentProcessIdentifier)
@@ -23,11 +24,21 @@ nonisolated enum DiagnosticLog {
     static func text(lines: [String], version: String, now: Date = Date()) -> String {
         let header = [
             "Milu \(version)",
-            "\(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "\(machine) \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "書き出し \(timestamp.string(from: now))",
+            "起動後に残っているログ (古いものは消えていることがある)",
+            SyncRecord.legend,
             ""
         ]
         return (header + lines).joined(separator: "\n") + "\n"
+    }
+
+    /// 機種の識別子 (例 iPad16,2)。シミュレータは模している機種
+    static var machine: String {
+        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return simulated }
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     static func line(date: Date, category: String, level: OSLogEntryLog.Level, message: String) -> String {
@@ -78,7 +89,7 @@ nonisolated struct DiagnosticLogFile: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .plainText) { _ in
             let version = await AppInfo.version
-            let name = "milu-log-\(Int(Date().timeIntervalSince1970)).txt"
+            let name = "milu-log-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).txt"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try DiagnosticLog.text(lines: DiagnosticLog.lines(), version: version).write(to: url, atomically: true, encoding: .utf8)
             return SentTransferredFile(url)

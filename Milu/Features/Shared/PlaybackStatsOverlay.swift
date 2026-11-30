@@ -65,7 +65,7 @@ struct PlaybackStatsSettings: View {
     @AppStorage(PlaybackStatsPreferences.textSizeKey) private var textSize = PlaybackStatsPreferences.TextSize.medium
     @AppStorage(SyncRecord.enabledKey) private var syncRecord = false
 
-    /// 設定のトップには行だけを置き、3 項目は一段下の画面に出す (#29)。
+    /// 設定のトップには行だけを置き、項目は一段下の画面に出す (#29)。
     var body: some View {
         Section {
             NavigationLink("開発者向け") {
@@ -108,7 +108,11 @@ struct PlaybackStatsSettings: View {
             }
             #endif
         } footer: {
-            Text("同期の記録をオンにすると、再生中 5 秒ごとに映像と音の時刻をログに残します。診断ログには、起動してからのログが入ります。")
+            #if os(tvOS)
+            Text("同期の記録をオンにすると、再生中は約 5 秒ごとに映像と音の時刻をログに残します。診断ログでは、起動後に残っているログのうち直近 500 行を新しい順に読めます。")
+            #else
+            Text("同期の記録をオンにすると、再生中は約 5 秒ごとに映像と音の時刻をログに残します。診断ログには、起動後に残っているログが入ります (古いものは消えていることがあります)。")
+            #endif
         }
     }
 }

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import Testing
 @testable import Milu
 
@@ -119,31 +120,64 @@ private final class MediaRendererBundleToken {}
 
     /// 同期の記録をオンにすると、統計を出していなくても再生中に sync の行がログに出る (#34)
     @Test func logsSyncRecordWhileEnabled() async throws {
-        UserDefaults.standard.set(true, forKey: SyncRecord.enabledKey)
-        defer { UserDefaults.standard.removeObject(forKey: SyncRecord.enabledKey) }
         let (tracks, samples) = try parse(fixture("live-h264"))
-        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { _ in }
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), syncLogEnabled: { true }) { _ in }
         defer { renderer.stop() }
 
-        let before = DiagnosticLog.lines().filter { $0.contains("] notice sync clock=") }.count
-        renderer.reset(live: true, from: 0, ruler: false, generation: 1)
+        // ほかのテストの行と分けるため、開き直しの番号で見分ける
+        let marker = "] notice sync mode=live gen=7341 "
+        renderer.reset(live: true, from: 0, ruler: false, generation: 7341)
         MediaQueue.media.sync {
             renderer.handle(.initialization(tracks))
             renderer.handle(.samples(samples))
         }
-        var lines: [String] = []
+        var line: String?
         // 集め始めてから SyncRecord.interval 秒後に最初の行が出る
-        for _ in 0..<80 {
+        for _ in 0..<80 where line == nil {
             try? await Task.sleep(for: .milliseconds(100))
-            lines = DiagnosticLog.lines().filter { $0.contains("] notice sync clock=") }
-            if lines.count > before { break }
+            line = DiagnosticLog.lines().last { $0.contains(marker) }
         }
-        let line = try #require(lines.last)
-        #expect(lines.count > before)
-        #expect(line.contains(" rate=1.00 av="))
-        #expect(!line.contains("videoTB=- "))
-        #expect(!line.contains("videoLead=- "))
-        #expect(!line.contains("audioLead=- "))
+        let record = try #require(line)
+        #expect(record.contains(" video=on keyframeWait=0 end=0 "))
+        #expect(record.contains(" rate=1.00 clockDrift="))
+        for field in ["clockDrift", "videoLead", "enqueueLate", "audioQueued", "audioDiscont", "outLatency"] {
+            #expect(!record.contains(" \(field)=- "), "\(field) が取れていない: \(record)")
+        }
+    }
+
+    /// 同期の記録のカウンタは、統計のトグルでは消えず、開き直しで 0 に戻り、記録をオフにすると集めるのをやめる
+    @Test func syncCountersFollowTheSyncSettingAndReset() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let sample = try #require(samples.first { $0.trackID == video.id && !$0.isKeyframe })
+        let enabled = OSAllocatedUnfairLock(initialState: true)
+        let renderer = MediaRenderer(
+            displayLayer: AVSampleBufferDisplayLayer(),
+            syncLogEnabled: { enabled.withLock { $0 } }
+        ) { _ in }
+        defer { renderer.stop() }
+
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.restartDecodeAtKeyframe(after: 0)
+            renderer.handle(.samples([sample]))
+            #expect(renderer.droppedVideoFrames == 1)
+        }
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.setPlaybackStatsEnabled(false)
+        MediaQueue.media.sync { #expect(renderer.droppedVideoFrames == 1) }
+
+        renderer.reset(live: false, from: 0, ruler: true, generation: 2)
+        MediaQueue.media.sync {
+            #expect(renderer.collectsVideoTiming)
+            #expect(renderer.droppedVideoFrames == 0)
+        }
+
+        enabled.withLock { $0 = false }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 3)
+        MediaQueue.media.sync { #expect(!renderer.collectsVideoTiming) }
     }
 
     @Test func sendsPlaybackStatsOnlyWhenEnabled() async throws {
@@ -179,7 +213,6 @@ private final class MediaRendererBundleToken {}
         #expect(enabled.sampleRate == audio.sampleRate)
         #expect(enabled.audioState != .failed)
         #expect(enabled.audioState != .waiting)
-        #expect(enabled.avOffset != nil)
         #expect(enabled.buffered > 0)
         #expect(enabled.decodeQueueCount > 0)
 

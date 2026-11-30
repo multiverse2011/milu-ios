@@ -2,6 +2,7 @@ import AVFAudio
 import AVFoundation
 import CoreMedia
 import os
+import QuartzCore
 
 /// 画面へ送る値。MainActor へはこの Sendable な struct だけを渡す (D11)。
 nonisolated struct RendererState: Sendable {
@@ -43,8 +44,6 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     /// iOS 27 からは、シンクロナイザに付けた renderer ではなく、この receiver に標本を渡す
     private var videoReceiver: AVSampleBufferVideoRenderer.Receiver?
     private var audioReceiver: AVSampleBufferAudioRenderer.Receiver?
-    /// 同期の記録で、映像のレンダラの時計を読む。層は MainActor のものなので、init で控える
-    private let videoTimebase: CMTimebase
 
     private var tracks: [UInt32: FMP4Track] = [:]
     private var formats: [UInt32: CMFormatDescription] = [:]
@@ -55,10 +54,14 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private var startAt: Double?
     private var lastVideoPTS = 0.0
     private var lastVideoEnd = 0.0
-    /// 音声のレンダラへ最後に渡した標本の終わり。flush で nil
+    /// 音声のレンダラが受け付けた最後の標本の終わり。flush で nil
     private var lastAudioEnd: Double?
-    private var audioGap = 0.0
+    /// 同期の記録がオンの間だけ数える (`SyncRecord.audioDiscontinuity`)
+    private var audioDiscontinuity = 0.0
+    private var syncLogging = false
     private var lastSyncRecord = Date.distantPast
+    private var clockDrift = ClockDrift()
+    private var latestClockDrift: Double?
     private var skipVideoUntilKeyframe = false
     /// 遅れの追いつきで flush したあと、次のキーフレームが来るまで映像も音声も捨てる
     private var awaitingKeyframe = false
@@ -99,7 +102,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     /// いまの時計 (秒)。始まる前は始める位置。pump とテストで使う
     var clockSeconds: Double { started ? synchronizer.currentTime().seconds : (startAt ?? 0) }
 
-    /// 統計を出している間だけ media の列で集める。テスト用の観測は画面に送らず、時刻や破棄数を直接読む。
+    /// 統計を出している間か同期の記録がオンの間だけ media の列で集める。テスト用の観測は画面に送らず、時刻や破棄数を直接読む。
     private struct VideoTiming {
         var lastDecodeSeconds: Double?
         var lastPresentedSeconds: Double?
@@ -109,9 +112,12 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         var latestVideoDelay: Double?
         var maxVideoDelay: Double?
         var droppedVideoFrames = 0
+        /// droppedVideoFrames のうち、層へ渡す時点で遅れていて捨てたもの (`DecodeLag`)
+        var lateDrops = 0
     }
 
     private let observeVideoTiming: Bool
+    private let syncLogEnabled: @Sendable () -> Bool
     private var videoTiming: VideoTiming?
     private var collectsPlaybackStats = false
     private var statsAudioTrackID: UInt32?
@@ -129,14 +135,17 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     var decodeLagSkips: Int { videoTiming?.decodeLagSkips ?? 0 }
     var lastSkipSeconds: Double? { videoTiming?.lastSkipSeconds }
     var droppedVideoFrames: Int { videoTiming?.droppedVideoFrames ?? 0 }
+    var collectsVideoTiming: Bool { videoTiming != nil }
 
     @MainActor
     init(
         displayLayer: AVSampleBufferDisplayLayer,
         observeVideoTiming: Bool = false,
+        syncLogEnabled: @escaping @Sendable () -> Bool = { UserDefaults.standard.bool(forKey: SyncRecord.enabledKey) },
         onState: @escaping @Sendable (RendererState) -> Void
     ) {
         self.observeVideoTiming = observeVideoTiming
+        self.syncLogEnabled = syncLogEnabled
         self.videoTiming = observeVideoTiming ? VideoTiming() : nil
         self.displayLayer = displayLayer
         self.onState = onState
@@ -144,7 +153,6 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         displayLayer.videoGravity = .resizeAspect
         videoReceiver = synchronizer.sampleBufferReceiver(adding: displayLayer.sampleBufferRenderer)
         audioReceiver = synchronizer.sampleBufferReceiver(adding: audioRenderer)
-        videoTimebase = displayLayer.sampleBufferRenderer.timebase
         audioRenderer.audioTimePitchAlgorithm = .timeDomain
         synchronizer.setRate(0, time: .zero)
         decoder = VideoDecoder(
@@ -167,7 +175,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         MediaQueue.media.async { [self] in
             guard collectsPlaybackStats != enabled else { return }
             collectsPlaybackStats = enabled
-            videoTiming = enabled || observeVideoTiming ? VideoTiming() : nil
+            // 同期の記録が数えている間は、統計のトグルでカウンタを壊さない
+            if !syncLogging { videoTiming = enabled || observeVideoTiming ? VideoTiming() : nil }
             resetPlaybackStats()
             // 無効化時も、レンダラが最後に送る統計を nil に揃える。
             if !enabled || !stopped { reportPlaybackStats() }
@@ -188,14 +197,15 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             self.generation = generation
             streamLoader = loader
             stopTimers()
+            updateSyncLogging()
             flushVideo()
             flushAudio()
             // 開き直しで generation を進めたときはカウンタを 0 に戻す。直前の破棄は前の接続に属する。
-            if collectsPlaybackStats {
-                videoTiming = VideoTiming()
-                resetPlaybackStats()
-            }
-            synchronizer.setRate(0, time: .zero)
+            if collectsPlaybackStats || syncLogging { videoTiming = VideoTiming() }
+            if collectsPlaybackStats { resetPlaybackStats() }
+            clockDrift.reset()
+            latestClockDrift = nil
+            setClockRate(0, time: .zero)
             tracks.removeAll()
             formats.removeAll()
             videoFormat = nil
@@ -208,7 +218,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             startAt = nil
             lastVideoPTS = 0
             lastVideoEnd = 0
-            audioGap = 0
+            audioDiscontinuity = 0
             skipVideoUntilKeyframe = false
             awaitingKeyframe = false
             audioSkipBefore = nil
@@ -230,7 +240,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         MediaQueue.media.async { [self] in
             stopped = true
             stopTimers()
-            synchronizer.setRate(0, time: .zero)
+            setClockRate(0, time: .zero)
             flushVideo()
             flushAudio()
             streamLoader = nil
@@ -251,7 +261,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             guard !stopped else { return }
             self.generation = generation
             stopTimers()
-            synchronizer.setRate(0, time: synchronizer.currentTime())
+            setClockRate(0, time: synchronizer.currentTime())
             flushAudio()
             flushVideo()
             pendingVideo.removeAll()
@@ -303,7 +313,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             if rate > 0, ownsAudioSession {
                 AudioSessionOwner.shared.ensureActive()
             }
-            synchronizer.setRate(Float(rate), time: synchronizer.currentTime())
+            setClockRate(Float(rate), time: synchronizer.currentTime())
         }
     }
 
@@ -377,9 +387,10 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             guard !audioFailed, !awaitingKeyframe, !beforeFrom else { return }
             if let audioSkipBefore, seconds < audioSkipBefore - 0.001 { return }
             guard let buffer = makeSampleBuffer(sample, format: format) else { return }
-            if let lastAudioEnd { audioGap += seconds - lastAudioEnd }
-            lastAudioEnd = seconds + duration
-            enqueueAudio(buffer, trackID: track.id)
+            if enqueueAudio(buffer, trackID: track.id) {
+                if syncLogging, let lastAudioEnd { audioDiscontinuity += seconds - lastAudioEnd }
+                lastAudioEnd = seconds + duration
+            }
             return
         }
 
@@ -396,7 +407,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             skipVideoUntilKeyframe = false
             audioSkipBefore = seconds
             pendingVideo.removeAll()
-            synchronizer.setRate(1, time: CMTime(seconds: seconds, preferredTimescale: 600))
+            setClockRate(1, time: CMTime(seconds: seconds, preferredTimescale: 600))
             Self.logger.info("live catch-up resumed at \(seconds, privacy: .public)")
         }
 
@@ -456,7 +467,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             || (drainingRecordingEnd && lastVideoPTS >= startAt - 0.001 && lastVideoEnd > startAt) {
             started = true
             activateAudio()
-            synchronizer.setRate(1, time: CMTime(seconds: startAt, preferredTimescale: 600))
+            setClockRate(1, time: CMTime(seconds: startAt, preferredTimescale: 600))
             Self.logger.info("play at \(startAt, privacy: .public)")
             report(force: true)
         }
@@ -561,10 +572,12 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
                 break
             case .drop:
                 videoTiming?.droppedVideoFrames += 1
+                videoTiming?.lateDrops += 1
                 return
             case .skipToKeyframe:
                 Self.logger.info("video behind by \(now - pts, privacy: .public)s: skip to next keyframe")
                 videoTiming?.droppedVideoFrames += 1
+                videoTiming?.lateDrops += 1
                 videoTiming?.decodeLagSkips += 1
                 videoTiming?.lastSkipSeconds = now
                 restartDecodeAtKeyframe(after: now)
@@ -667,18 +680,22 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         if collectsPlaybackStats { statsAudioState = .waiting }
     }
 
-    private func enqueueAudio(_ buffer: sending CMSampleBuffer, trackID: UInt32) {
-        guard let audioReceiver else { return }
+    /// 受け付けられたら true
+    @discardableResult
+    private func enqueueAudio(_ buffer: sending CMSampleBuffer, trackID: UInt32) -> Bool {
+        guard let audioReceiver else { return false }
         switch audioReceiver.enqueueImmediately(CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: buffer)) {
         case .enqueued:
             if collectsPlaybackStats {
                 statsAudioTrackID = trackID
                 statsAudioState = .acceptingSamples
             }
+            return true
         case .enqueuedWithSuggestedFlush:
             // 出力の構成が変わった。溜めた音を捨てて続ける
             audioReceiver.flush()
             lastAudioEnd = nil
+            if syncLogging { Self.logger.notice("audio flushed: output configuration changed") }
             if collectsPlaybackStats { statsAudioState = .flushRequested }
         case .cancelledDueToFlush:
             break
@@ -689,6 +706,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         @unknown default:
             break
         }
+        return false
     }
 
     // MARK: - 遅れの追いつき・状態
@@ -714,6 +732,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     }
 
     private func tick() {
+        updateSyncLogging()
         guard started, !stopped else {
             report()
             return
@@ -727,6 +746,13 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             flushVideo()
             replayPendingVideo()
         }
+        if collectsPlaybackStats || syncLogging {
+            latestClockDrift = clockDrift.sample(
+                clock: now, host: CACurrentMediaTime(), rate: Double(synchronizer.rate), generation: generation
+            )
+        }
+        // 追いつきでキーフレームを待つ間も行を出す
+        recordSyncIfDue()
         let ahead = lastVideoPTS - now
         if live {
             if awaitingKeyframe {
@@ -741,49 +767,65 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
                 pendingVideo.removeAll()
                 awaitingKeyframe = true
                 skipVideoUntilKeyframe = true
-                synchronizer.setRate(0, time: synchronizer.currentTime())
+                setClockRate(0, time: synchronizer.currentTime())
                 Self.logger.info("live catch-up: waiting for a keyframe")
             case .setRate(let rate):
-                synchronizer.setRate(Float(rate), time: synchronizer.currentTime())
+                setClockRate(Float(rate), time: synchronizer.currentTime())
             case .keep:
                 break
             }
         }
-        recordSyncIfDue()
         report()
+    }
+
+    /// 速さを変えたら、時計のずれの基準を取り直す
+    private func setClockRate(_ rate: Float, time: CMTime) {
+        synchronizer.setRate(rate, time: time)
+        clockDrift.reset()
+    }
+
+    /// 同期の記録の設定を読み、切り替わったときだけカウンタを用意し直す
+    private func updateSyncLogging() {
+        let enabled = syncLogEnabled()
+        guard enabled != syncLogging else { return }
+        syncLogging = enabled
+        if enabled {
+            // オフの間の値を持ち込まない。破棄数と最後のコマの時刻が集まってから最初の行を出す
+            audioDiscontinuity = 0
+            lastSyncRecord = Date()
+            if videoTiming == nil { videoTiming = VideoTiming() }
+        } else if !collectsPlaybackStats, !observeVideoTiming {
+            videoTiming = nil
+        }
     }
 
     /// 同期の記録がオンのときだけ、`SyncRecord.interval` 秒おきに 1 行出す。.info より残りやすい .notice にする
     private func recordSyncIfDue() {
-        guard UserDefaults.standard.bool(forKey: SyncRecord.enabledKey) else { return }
+        guard syncLogging else { return }
         let now = Date()
-        // 記録には破棄数と最後のコマの時刻が要る。統計を出していなくても集め、集まってから最初の行を出す
-        if videoTiming == nil {
-            videoTiming = VideoTiming()
-            lastSyncRecord = now
-        }
         guard now.timeIntervalSince(lastSyncRecord) >= SyncRecord.interval else { return }
         lastSyncRecord = now
-        let record = syncRecord(clock: synchronizer.currentTime().seconds)
-        Self.logger.notice("\(record.line, privacy: .public)")
-    }
-
-    private func syncRecord(clock: Double) -> SyncRecord {
-        let session = AVAudioSession.sharedInstance()
-        return SyncRecord(
-            clock: clock,
+        let output = AudioSessionOwner.shared.output
+        let record = SyncRecord(
+            mode: live ? "live" : (ruler ? "recording" : "chase"),
+            generation: generation,
+            videoEnabled: videoEnabled,
+            awaitingKeyframe: awaitingKeyframe,
+            streamEnded: drainingRecordingEnd,
+            clock: synchronizer.currentTime().seconds,
             rate: Double(synchronizer.rate),
-            videoTimebase: videoTimebase.time.seconds,
-            audioTimebase: audioRenderer.timebase.time.seconds,
+            clockDrift: latestClockDrift,
             videoPTS: videoTiming?.lastPresentedSeconds,
-            audioEnd: lastAudioEnd,
-            videoDelay: videoTiming?.latestVideoDelay,
+            enqueueLate: videoTiming?.latestVideoDelay,
+            lateDrops: videoTiming?.lateDrops,
             droppedVideoFrames: videoTiming?.droppedVideoFrames,
             decodeLagSkips: videoTiming?.decodeLagSkips,
-            audioGap: audioGap,
-            outputLatency: session.outputLatency,
-            route: session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
+            audioEnd: lastAudioEnd,
+            audioDiscontinuity: lastAudioEnd == nil ? nil : audioDiscontinuity,
+            outputLatency: output.latency,
+            route: output.route
         )
+        Self.logger.notice("\(record.line, privacy: .public)")
     }
 
     private func report(message: String? = nil, force: Bool = false) {
@@ -857,7 +899,6 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         } else {
             audioState = statsAudioState
         }
-        let sync = syncRecord(clock: clock)
         playbackStats = PlaybackStats(
             mode: mode,
             clock: clock,
@@ -881,8 +922,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             channels: audio?.channels ?? 0,
             sampleRate: audio?.sampleRate ?? 0,
             audioState: audioState,
-            avOffset: sync.avOffset,
-            audioOutputLatency: sync.outputLatency,
+            clockDrift: latestClockDrift,
+            audioOutputLatency: AudioSessionOwner.shared.output.latency,
             receivedBytes: streamLoader?.receivedBytes ?? playbackStats?.receivedBytes,
             generation: generation,
             videoEpoch: videoEpoch
