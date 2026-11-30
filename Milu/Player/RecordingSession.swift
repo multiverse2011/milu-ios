@@ -121,6 +121,9 @@ final class RecordingSession {
     private var pendingPause = false
     private var streamClosed = false
     private var pendingSeekOnReturn = false
+    /// `start()` の読み込み中 (最初の stream を開くかを決めるまで) は true。この間は `openStream` が開かない。
+    /// 録画は offer が無く止まり、追っかけは読み終えた `start()` と二重に開くため (#35)
+    private var loadingFirst = false
     private var pausedOnReturn = false
     /// 追っかけの 404 (まだ何も録れていない) の回数
     private var chase404Count = 0
@@ -187,6 +190,8 @@ final class RecordingSession {
     func start() async {
         guard phase == .idle else { return }
         phase = .loading
+        loadingFirst = true
+        defer { loadingFirst = false }
         closed = false
         lastCmSkipDestination = nil
         hasLoadedChapters = false
@@ -238,7 +243,8 @@ final class RecordingSession {
                 return
             }
             Self.logger.notice("recording open id=\(self.recording.id, privacy: .public) from=\(self.position, privacy: .public)")
-            // 読み込み中に裏へ回って閉じていたら、ここでは開かず戻ったときに開く (#31)
+            // 裏へ回ったままなら、ここでは開かず戻ったときに開く (#31)。戻っていれば印は下りているのでここで開く (#35)
+            loadingFirst = false
             if !pendingSeekOnReturn {
                 openStream(from: position)
             }
@@ -284,7 +290,8 @@ final class RecordingSession {
             now: Date(),
             scheduled: scheduledDuration
         )
-        // 読み込み中に裏へ回って閉じていたら、ここでは開かず戻ったときに開く (#31)
+        // 裏へ回ったままなら、ここでは開かず戻ったときに開く (#31)。戻っていれば印は下りているのでここで開く (#35)
+        loadingFirst = false
         if !pendingSeekOnReturn {
             openStream(from: position)
         }
@@ -374,7 +381,8 @@ final class RecordingSession {
             sendResume(at: position)
         }
         pendingSeekOnReturn = true
-        pausedOnReturn = phase == .paused || pendingPause || pauses
+        // 読み込み中の phase は、前に裏へ回ったときの `.paused` が残っているだけで、止めていたのではない (#35)
+        pausedOnReturn = (!loadingFirst && phase == .paused) || pendingPause || pauses
         cancelTrial()
         chaseCloseTask?.cancel()
         chaseCloseTask = nil
@@ -406,6 +414,11 @@ final class RecordingSession {
         guard !finished, stop == nil else { return }
         pendingPause = pausedOnReturn
         pausedOnReturn = false
+        guard !loadingFirst else {
+            // 読み込みはまだ続いている。裏で書いた `.paused` のままだと、一時停止が捨てられ、段の選択が試しの接続を開く (#35)
+            phase = .loading
+            return
+        }
         openStream(from: position)
     }
 
@@ -521,6 +534,12 @@ final class RecordingSession {
     private func seek(to target: Double, skippingCommercial: Bool) {
         guard stop == nil, !finished else { return }
         let clamped = min(max(0, target), max(0, seekLimit))
+        // 読み込み中は位置だけ覚え、開くのは読み終えた `start()` に任せる。録画は読み終えると開始位置で上書きされ、
+        // 追っかけは状態の GET を待つ間なら、ここで動かした位置から開く (#35)
+        if loadingFirst {
+            position = clamped
+            return
+        }
         // 手動シークで同じ CM に戻ったときは、再び飛ばせるようにする。
         lastCmSkipDestination = skippingCommercial ? clamped : nil
         chaseCloseTask?.cancel()
@@ -822,7 +841,7 @@ final class RecordingSession {
     /// `keepsReceivedEnd` は自動の開き直しだけが立てる。ほかの開き方 (利用者の操作・再開など) では、
     /// 前に閉じたときの受け取り位置と比べない
     private func openStream(from: Double, keepsReceivedEnd: Bool = false) {
-        guard !closed, stop == nil else { return }
+        guard !closed, stop == nil, !loadingFirst else { return }
         cancelTrial()
         let url: URL
         if isChase {

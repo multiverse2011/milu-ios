@@ -4,10 +4,10 @@ import Testing
 @testable import Milu
 
 @Suite @MainActor struct RecordingSessionTests {
-    private func makeRecording() throws -> Recording {
+    private func makeRecording(resumeMs: Int64? = nil) throws -> Recording {
         let json = """
         {"id":1,"title":"番組","name":"番組","serviceId":10,"serviceName":"局",
-         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":null,"watchedAt":null,
+         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":\(resumeMs.map(String.init) ?? "null"),"watchedAt":null,
          "recording":false,"chase":null,"cmReliable":false,"poster":null,
          "files":[],"audio":"","audios":[]}
         """
@@ -759,16 +759,26 @@ import Testing
         await session.close()
     }
 
-    /// 初回の読み込み (playback の GET) の最中に裏へ回ったら、読み終えても裏では開かない。戻ったときに 1 回だけ開く (#31)
-    @Test(arguments: [true, false])
-    func backgroundDuringFirstLoadDoesNotOpenUntilReturn(backgroundPlayback: Bool) async throws {
+    /// 初回の読み込み中に、`gate` の GET の応答を返す前に `during` を 1 回だけ走らせるセッション。
+    /// 録画は playback、追っかけは options (`"options"`) か状態 (`"1"`) を読んでいる最中にする
+    private func makeFirstLoadSession(
+        gate: String,
+        backgroundPlayback: Bool,
+        resumeMs: Int64? = nil,
+        during: @escaping @MainActor (RecordingSession) -> Void
+    ) throws -> (RecordingSession, Loaders, StubTransport, AppModel) {
         let holder = Box<RecordingSession?>(nil)
         let transport = StubTransport { request in
-            if request.url?.lastPathComponent == "playback" {
-                await MainActor.run { holder.value?.enterBackground() }
-                return reply(request, 200, Self.playbackJSON)
+            if request.url?.lastPathComponent == gate {
+                await MainActor.run {
+                    guard let session = holder.value else { return }
+                    holder.value = nil
+                    during(session)
+                }
             }
-            return reply(request, 200)
+            return request.url?.lastPathComponent == "playback"
+                ? reply(request, 200, Self.playbackJSON)
+                : reply(request, 200)
         }
         let (app, defaults) = makeApp(transport)
         defaults.set(backgroundPlayback, forKey: PlaybackPreferences.backgroundPlaybackKey)
@@ -776,15 +786,28 @@ import Testing
         let session = RecordingSession(
             baseURL: URL(string: "http://127.0.0.1:9")!,
             token: nil,
-            recording: try makeRecording(),
+            recording: try makeRecording(resumeMs: resumeMs),
             playable: [.h264],
             app: app,
+            kind: gate == "playback" ? .recording : .chase,
             defaults: defaults,
             nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
-            startStream: { loaders.all.append($0) }
+            startStream: { loaders.all.append($0) },
+            waitForChapterRetry: { _ in }
         )
         holder.value = session
+        return (session, loaders, transport, app)
+    }
+
+    /// 初回の読み込みの最中に裏へ回ったら、読み終えても裏では開かない。戻ったときに 1 回だけ開く (#31)
+    @Test(arguments: ["playback", "options"], [true, false])
+    func backgroundDuringFirstLoadDoesNotOpenUntilReturn(gate: String, backgroundPlayback: Bool) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: backgroundPlayback
+        ) { $0.enterBackground() }
+        defer { withExtendedLifetime(app) {} }
         await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
         #expect(session.inBackground)
         #expect(loaders.all.isEmpty)
         #expect(session.phase == .paused)
@@ -792,8 +815,9 @@ import Testing
         session.enterForeground()
         #expect(loaders.all.count == 1)
         report(0, to: session)
-        // 読み込み中に裏へ回ったので、オンなら再生し、オフなら一時停止のまま
+        // 読み込み中に裏へ回ったので、オンなら再生し、オフなら一時停止の印が最初のコマで効いて止まる
         #expect(session.isPlaying == backgroundPlayback)
+        #expect(session.phase == (backgroundPlayback ? .playing : .paused))
         await session.close()
     }
 
@@ -829,6 +853,135 @@ import Testing
         // 送る Task が走りきるまで回す (送るなら transport に届く)
         for _ in 0..<50 { await Task.yield() }
         #expect(!transport.requests.contains { $0.url?.path.hasSuffix("/resume") == true })
+        await session.close()
+    }
+
+    /// 初回の読み込み中に裏へ回り、読み終える前に戻って再生・シークを押しても、読み終えたときに 1 回だけ開く。
+    /// 録画は offer が決まる前に開かず止まらない・追っかけは二重に開かない (#35)
+    @Test(arguments: ["playback", "options", "1"], [true, false])
+    func returnDuringFirstLoadOpensOnceWhenLoaded(gate: String, backgroundPlayback: Bool) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: backgroundPlayback
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            #expect(session.stop == nil)
+            #expect(session.currentStreamURL == nil)
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(!session.inBackground)
+        #expect(session.stop == nil)
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        // オンなら再生し、オフなら一時停止の印が最初のコマで効いて止まる
+        #expect(session.isPlaying == backgroundPlayback)
+        #expect(session.phase == (backgroundPlayback ? .playing : .paused))
+        await session.close()
+    }
+
+    /// 読み込み中に戻ってから押した再生は、読み終えて開いたときに効く。シークは読み終える前なので捨てる (#35)
+    @Test(arguments: ["playback", "options", "1"])
+    func playAndSeekWhileReturnedDuringFirstLoadDoNotOpenEarly(gate: String) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: false
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            session.togglePlay()
+            session.seek(to: 10)
+            #expect(session.stop == nil)
+            #expect(session.currentStreamURL == nil)
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(session.stop == nil)
+        #expect(loaders.all.count == 1)
+        #expect(params(loaders.all.last?.url)["from"] == "0.000")
+        report(0, to: session)
+        // オフで戻ったが、そのあと再生を押したので再生する
+        #expect(session.isPlaying)
+        await session.close()
+    }
+
+    /// 読み込み中に裏表を 2 往復しても、オンなら再生で開く。1 回目に閉じたときの一時停止を「止めていた」と見ない (#35)
+    @Test(arguments: ["playback", "options"])
+    func twoReturnsDuringFirstLoadStillPlayWhenBackgroundPlaybackOn(gate: String) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: true
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            session.enterBackground()
+            session.enterForeground()
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        #expect(session.isPlaying)
+        #expect(session.phase == .playing)
+        await session.close()
+    }
+
+    /// 読み込み中に戻ってから再生→一時停止と押したら、読み終えて開いたときに一時停止になる (#35)
+    @Test(arguments: ["playback", "options", "1"])
+    func pauseWhileReturnedDuringFirstLoadOpensPaused(gate: String) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: true
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            session.togglePlay()
+            session.pause()
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        #expect(!session.isPlaying)
+        #expect(session.phase == .paused)
+        await session.close()
+    }
+
+    /// 追っかけの読み込み中に戻ってから段を選んでも、試しの接続を開かず、読み終えたときにその段で 1 本だけ開く (#35)
+    @Test(arguments: ["options", "1"])
+    func rungChosenWhileReturnedDuringChaseLoadOpensOnce(gate: String) async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: gate, backgroundPlayback: true
+        ) { session in
+            session.enterBackground()
+            session.enterForeground()
+            session.selectRung(1)
+            #expect(session.currentStreamURL == nil)
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == gate })
+        #expect(loaders.all.count == 1)
+        #expect(params(loaders.all.last?.url)["rung"] == "1")
+        await session.close()
+    }
+
+    /// 追っかけを途中から再開するとき、状態を読んでいる間の 10 秒戻しは、読み終えて開く位置に効く (#35)
+    @Test func skipBackWhileLoadingChaseStatusMovesTheFirstOpen() async throws {
+        let (session, loaders, transport, app) = try makeFirstLoadSession(
+            gate: "1", backgroundPlayback: true, resumeMs: 30_000
+        ) { session in
+            session.skip(by: -10)
+            #expect(session.currentStreamURL == nil)
+        }
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        #expect(transport.requests.contains { $0.url?.lastPathComponent == "1" })
+        #expect(loaders.all.count == 1)
+        #expect(params(loaders.all.last?.url)["from"] == "20.000")
+        report(20, to: session)
+        #expect(session.isPlaying)
         await session.close()
     }
 
