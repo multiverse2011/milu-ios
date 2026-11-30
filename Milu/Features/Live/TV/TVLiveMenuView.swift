@@ -233,6 +233,7 @@ struct TVLiveMenuView: View {
                     TVServiceLogo(service: service, baseURL: baseURL, token: token)
                     Spacer(minLength: 8)
                     marks(service)
+                    // 再生していないときの current は「前回の局」なので、印を出さない (#18)
                     if service.id == model.current?.id && model.isPlaybackOpen {
                         Text("視聴中")
                             .font(.caption.bold())
