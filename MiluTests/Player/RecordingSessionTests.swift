@@ -354,10 +354,12 @@ import Testing
         await session.close()
     }
 
-    private func plainRecordingSession() async throws -> (RecordingSession, AppModel) {
+    private func plainRecordingSession(
+        playback: String = playbackJSON
+    ) async throws -> (RecordingSession, AppModel) {
         let transport = StubTransport { request in
             request.url?.lastPathComponent == "playback"
-                ? reply(request, 200, Self.playbackJSON)
+                ? reply(request, 200, playback)
                 : reply(request, 200)
         }
         let (session, app) = try recordingSession(transport)
@@ -414,6 +416,39 @@ import Testing
         await closeAndWaitForReopen(session)
         // 利用者がシークしたあと、たまたま同じ 30 秒まで受け取って閉じても終わりにしない
         session.seek(to: 25)
+        report(25, to: session, buffered: 5)
+        session.handleFinish(empty: false)
+        #expect(session.phase == .reconnecting)
+        #expect(!session.finished)
+        await session.close()
+    }
+
+    @Test func closedTwiceAfterSeekingPastTheLastFrameEndsThePlayback() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        // 尺 60 秒だがファイルは 50 秒で終わる。50 秒まで受け取って閉じた
+        report(30, to: session, buffered: 20)
+        await closeAndWaitForReopen(session)
+        // 最後のコマの後ろ (53 秒) へシークすると、映像は 1 コマも来ないまま閉じる
+        session.seek(to: 53)
+        await closeAndWaitForReopen(session)
+        #expect(!session.finished)
+        // 開き直しても同じ所で閉じたら、そこを終わりと見なす
+        session.handleFinish(empty: false)
+        #expect(session.phase != .reconnecting)
+        report(53, to: session, isPlaying: false, buffered: 0, recordingEndDrained: true)
+        #expect(session.finished)
+        await session.close()
+    }
+
+    @Test func selectingAudioForgetsTheReceivedEndOfTheEarlierClose() async throws {
+        let (session, app) = try await plainRecordingSession(playback: Self.twoAudioPlaybackJSON)
+        defer { withExtendedLifetime(app) {} }
+        // 途中 (30 秒まで受け取った所) でサーバが閉じた
+        report(20, to: session, buffered: 10)
+        await closeAndWaitForReopen(session)
+        // 音声を切り替えたあと、たまたま同じ 30 秒まで受け取って閉じても終わりにしない
+        session.selectAudio(session.audioTracks[1])
         report(25, to: session, buffered: 5)
         session.handleFinish(empty: false)
         #expect(session.phase == .reconnecting)
