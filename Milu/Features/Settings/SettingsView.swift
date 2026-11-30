@@ -4,6 +4,8 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(OrientationLock.autoLandscapeKey) private var autoLandscapePlayback = false
+    @AppStorage(PlaybackPreferences.pictureInPictureKey) private var pictureInPicture = true
+    @AppStorage(PlaybackPreferences.backgroundPlaybackKey) private var backgroundPlayback = true
 
     var body: some View {
         Form {
@@ -28,12 +30,14 @@ struct SettingsView: View {
                 Text("接続先")
             }
 
-            if DeviceName.isPhone {
-                Section {
+            Section {
+                if DeviceName.isPhone {
                     Toggle("再生時に自動で横画面にする", isOn: $autoLandscapePlayback)
-                } header: {
-                    Text(String(localized: "再生 (設定)", defaultValue: "再生"))
                 }
+                Toggle("ピクチャ・イン・ピクチャを使う", isOn: $pictureInPicture)
+                Toggle("バックグラウンドで再生を続ける", isOn: $backgroundPlayback)
+            } header: {
+                Text(String(localized: "再生 (設定)", defaultValue: "再生"))
             }
 
             PlaybackStatsSettings()

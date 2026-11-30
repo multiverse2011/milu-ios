@@ -254,14 +254,15 @@ enum PlaybackRules {
     }
 
     /// ライブが裏に回ったとき接続を閉じるか。再生中 (`phase == .playing`) のときだけ閉じずに保つ。
-    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)
+    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)。
+    /// バックグラウンド再生がオフなら、再生中でも閉じる (#31)
     nonisolated static func shouldCloseLiveOnBackground(
         phase: PlaybackSession.Phase?,
         pictureInPicture: Bool = false,
         backgroundPlayback: Bool = true
     ) -> Bool {
         if pictureInPicture { return false }
-        return phase != .playing
+        return !backgroundPlayback || phase != .playing
     }
 
     /// 裏に回ったときに映像を流し続けるか。PiP の窓に出ている間は流す (#32・#48)。
@@ -306,7 +307,11 @@ enum PlaybackRules {
             return .none
         case .background:
             guard started else { return .none }
-            return shouldCloseLiveOnBackground(phase: sessionPhase, pictureInPicture: pictureInPicture)
+            return shouldCloseLiveOnBackground(
+                phase: sessionPhase,
+                pictureInPicture: pictureInPicture,
+                backgroundPlayback: backgroundPlayback
+            )
                 ? .stop
                 : .keepInBackground
         }

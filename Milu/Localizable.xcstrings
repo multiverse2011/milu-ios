@@ -1069,6 +1069,16 @@
         }
       }
     },
+    "バックグラウンドで再生を続ける" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Playing in the Background"
+          }
+        }
+      }
+    },
     "バラエティ" : {
       "localizations" : {
         "en" : {
@@ -1095,6 +1105,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter Picture in Picture"
+          }
+        }
+      }
+    },
+    "ピクチャ・イン・ピクチャを使う" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Picture in Picture"
           }
         }
       }

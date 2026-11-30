@@ -7,10 +7,10 @@ enum PlaybackPreferences {
     static let backgroundPlaybackKey = "backgroundPlaybackEnabled"
 
     static func pictureInPictureEnabled(_ defaults: UserDefaults) -> Bool {
-        true
+        defaults.object(forKey: pictureInPictureKey) as? Bool ?? true
     }
 
     static func backgroundPlaybackEnabled(_ defaults: UserDefaults) -> Bool {
-        true
+        defaults.object(forKey: backgroundPlaybackKey) as? Bool ?? true
     }
 }

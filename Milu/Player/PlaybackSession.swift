@@ -44,6 +44,7 @@ final class PlaybackSession {
     /// 端末が PiP に対応していれば作る (#48)。`nil` ならボタンを出さない
     private(set) var pictureInPicture: PictureInPicture?
     private(set) var pictureInPictureActive = false
+    private var pictureInPictureEnabled = true
 
     private let baseURL: URL
     private var token: String?
@@ -140,12 +141,14 @@ final class PlaybackSession {
         renderer = created
         // ライブはタイムシフトが無いので、窓にスキップを出さない (D17)
         pictureInPicture = PictureInPicture(displayLayer: displayLayer, source: self, linear: true)
+        applyPictureInPicturePreference()
     }
 
     func open(_ service: Service, liveCodecs: [OfferCodec]) {
         setUp()
         // 選局したら前の局の窓は閉じる (#48)
         stopPictureInPicture()
+        applyPictureInPicturePreference()
         closed = false
         generation += 1
         self.service = service
@@ -334,8 +337,14 @@ final class PlaybackSession {
         )
     }
 
-    /// PiP のボタンを出すか
-    var canPictureInPicture: Bool { pictureInPicture != nil }
+    /// PiP のボタンを出すか。設定で切っていれば出さない (#31)
+    var canPictureInPicture: Bool { pictureInPicture != nil && pictureInPictureEnabled }
+
+    /// 設定の「ピクチャ・イン・ピクチャを使う」を読み直し、ボタンと自動の窓に効かせる (#31)
+    private func applyPictureInPicturePreference() {
+        pictureInPictureEnabled = PlaybackPreferences.pictureInPictureEnabled(defaults)
+        pictureInPicture?.startsAutomatically = pictureInPictureEnabled
+    }
 
     func togglePictureInPicture() {
         pictureInPicture?.toggle()

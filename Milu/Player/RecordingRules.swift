@@ -204,13 +204,14 @@ enum RecordingRules {
 
     /// 録画・追っかけが裏に回ったとき接続を閉じるか (#32)。
     /// 再生中 (`phase == .playing`) は接続と音を保ち、一時停止中・読み込み中など再生していないときは閉じる。
-    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)
+    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)。
+    /// バックグラウンド再生がオフなら、再生中でも閉じる (#31)
     nonisolated static func shouldCloseOnBackground(
         phase: RecordingSession.Phase,
         pictureInPicture: Bool = false,
         backgroundPlayback: Bool = true
     ) -> Bool {
         if pictureInPicture { return false }
-        return phase != .playing
+        return !backgroundPlayback || phase != .playing
     }
 }

@@ -52,6 +52,12 @@ final class PictureInPicture: NSObject {
 
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
 
+    /// 再生中にホームへ戻ったら自動で小さい窓にするか (#48)。設定で PiP を切ったら止める (#31)
+    var startsAutomatically: Bool {
+        get { controller?.canStartPictureInPictureAutomaticallyFromInline ?? false }
+        set { controller?.canStartPictureInPictureAutomaticallyFromInline = newValue }
+    }
+
     /// `linear` はスキップのボタンを出さない (ライブはタイムシフトが無い・D17)
     init?(displayLayer: AVSampleBufferDisplayLayer, source: Source, linear: Bool) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
@@ -254,6 +260,7 @@ final class PictureInPicture: NSObject {
     }
 
     var isActive: Bool { false }
+    var startsAutomatically = false
 
     init?(displayLayer: AVSampleBufferDisplayLayer, source: Source, linear: Bool) {
         super.init()

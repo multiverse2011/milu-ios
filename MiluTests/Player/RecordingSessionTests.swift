@@ -620,6 +620,16 @@ import Testing
         await session.close()
     }
 
+    @Test func pictureInPictureOffHidesTheButton() async throws {
+        let (session, _, app, defaults) = try makeRungSession(kind: .recording)
+        defer { withExtendedLifetime(app) {} }
+        defaults.set(false, forKey: PlaybackPreferences.pictureInPictureKey)
+        await session.start()
+        // 設定で切ったら、窓のボタンを出さない (#31)
+        #expect(!session.canPictureInPicture)
+        await session.close()
+    }
+
     @Test func doesNotStealNowPlayingAndIgnoresStaleBackgroundVideoFailure() async throws {
         let backend = SpyNowPlayingBackend()
         let nowPlaying = NowPlayingController(backend: backend)

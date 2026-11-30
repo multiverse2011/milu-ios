@@ -64,6 +64,7 @@ final class RecordingSession {
     /// 端末が PiP に対応していれば作る (#48)。`nil` ならボタンを出さない
     private(set) var pictureInPicture: PictureInPicture?
     private(set) var pictureInPictureActive = false
+    private var pictureInPictureEnabled = true
 
     private let baseURL: URL
     private var token: String?
@@ -334,7 +335,11 @@ final class RecordingSession {
         inBackground = true
         videoEpoch += 1
         UIApplication.shared.isIdleTimerDisabled = false
-        if RecordingRules.shouldCloseOnBackground(phase: phase, pictureInPicture: pictureInPictureActive) {
+        if RecordingRules.shouldCloseOnBackground(
+            phase: phase,
+            pictureInPicture: pictureInPictureActive,
+            backgroundPlayback: PlaybackPreferences.backgroundPlaybackEnabled(defaults)
+        ) {
             closeForBackground()
         } else {
             sendResume(at: position)
@@ -343,12 +348,17 @@ final class RecordingSession {
     }
 
     /// 裏で再生していないので接続を閉じ、位置を預ける (#32)。
-    /// PiP の窓を閉じたときに裏の決まりを引き直すときにも走らせる (#48)
+    /// PiP の窓を閉じたときに裏の決まりを引き直すときにも走らせる (#48)。
+    /// バックグラウンド再生がオフなら、再生中でも一時停止してから閉じ、戻っても一時停止のままにする (#31)
     private func closeForBackground() {
+        let pauses = !PlaybackPreferences.backgroundPlaybackEnabled(defaults)
+        if pauses, phase == .playing {
+            togglePlay()
+        }
         guard phase == .paused || phase == .loading || phase == .reconnecting else { return }
         sendResume(at: position)
         pendingSeekOnReturn = true
-        pausedOnReturn = phase == .paused || pendingPause
+        pausedOnReturn = phase == .paused || pendingPause || pauses
         cancelTrial()
         chaseCloseTask?.cancel()
         chaseCloseTask = nil
@@ -680,6 +690,7 @@ final class RecordingSession {
         renderer = created
         // 録画は長さと位置を返すので、窓にスキップを出す (#48)
         pictureInPicture = PictureInPicture(displayLayer: displayLayer, source: self, linear: false)
+        applyPictureInPicturePreference()
     }
 
     private func applyVideoState() {
@@ -689,8 +700,14 @@ final class RecordingSession {
         )
     }
 
-    /// PiP のボタンを出すか
-    var canPictureInPicture: Bool { pictureInPicture != nil }
+    /// PiP のボタンを出すか。設定で切っていれば出さない (#31)
+    var canPictureInPicture: Bool { pictureInPicture != nil && pictureInPictureEnabled }
+
+    /// 設定の「ピクチャ・イン・ピクチャを使う」を読み直し、ボタンと自動の窓に効かせる (#31)
+    private func applyPictureInPicturePreference() {
+        pictureInPictureEnabled = PlaybackPreferences.pictureInPictureEnabled(defaults)
+        pictureInPicture?.startsAutomatically = pictureInPictureEnabled
+    }
 
     func togglePictureInPicture() {
         pictureInPicture?.toggle()
@@ -1423,7 +1440,11 @@ extension RecordingSession: PictureInPicture.Source {
         videoEpoch += 1
         applyVideoState()
         // 窓を閉じたら #32 の裏の決まりを引き直す (止めていたなら接続を閉じる)。開いたときは窓に出し続けるので閉じない
-        if !active, RecordingRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: phase) {
+        if !active, RecordingRules.shouldCloseOnPictureInPictureEnd(
+            inBackground: true,
+            phase: phase,
+            backgroundPlayback: PlaybackPreferences.backgroundPlaybackEnabled(defaults)
+        ) {
             closeForBackground()
         }
     }
