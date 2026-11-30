@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import Testing
 @testable import Milu
 
@@ -117,6 +118,68 @@ private final class MediaRendererBundleToken {}
         #expect(abs(state.frameRate - expected) < 0.01, "frameRate=\(state.frameRate) expected=\(expected)")
     }
 
+    /// 同期の記録をオンにすると、統計を出していなくても再生中に sync の行がログに出る (#34)
+    @Test func logsSyncRecordWhileEnabled() async throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer(), syncLogEnabled: { true }) { _ in }
+        defer { renderer.stop() }
+
+        // ほかのテストの行と分けるため、開き直しの番号で見分ける
+        let marker = "] notice sync mode=live gen=7341 "
+        renderer.reset(live: true, from: 0, ruler: false, generation: 7341)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization(tracks))
+            renderer.handle(.samples(samples))
+        }
+        var line: String?
+        // 集め始めてから SyncRecord.interval 秒後に最初の行が出る
+        for _ in 0..<80 where line == nil {
+            try? await Task.sleep(for: .milliseconds(100))
+            line = DiagnosticLog.lines().last { $0.contains(marker) }
+        }
+        let record = try #require(line)
+        #expect(record.contains(" video=on keyframeWait=0 end=0 "))
+        #expect(record.contains(" rate=1.00 clockDrift="))
+        for field in ["clockDrift", "videoLead", "enqueueLate", "audioQueued", "audioDiscont", "outLatency"] {
+            #expect(!record.contains(" \(field)=- "), "\(field) が取れていない: \(record)")
+        }
+    }
+
+    /// 同期の記録のカウンタは、統計のトグルでは消えず、開き直しで 0 に戻り、記録をオフにすると集めるのをやめる
+    @Test func syncCountersFollowTheSyncSettingAndReset() throws {
+        let (tracks, samples) = try parse(fixture("live-h264"))
+        let video = try #require(tracks.first { $0.kind == .video })
+        let sample = try #require(samples.first { $0.trackID == video.id && !$0.isKeyframe })
+        let enabled = OSAllocatedUnfairLock(initialState: true)
+        let renderer = MediaRenderer(
+            displayLayer: AVSampleBufferDisplayLayer(),
+            syncLogEnabled: { enabled.withLock { $0 } }
+        ) { _ in }
+        defer { renderer.stop() }
+
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.sync {
+            renderer.handle(.initialization([video]))
+            renderer.restartDecodeAtKeyframe(after: 0)
+            renderer.handle(.samples([sample]))
+            #expect(renderer.droppedVideoFrames == 1)
+        }
+
+        renderer.setPlaybackStatsEnabled(true)
+        renderer.setPlaybackStatsEnabled(false)
+        MediaQueue.media.sync { #expect(renderer.droppedVideoFrames == 1) }
+
+        renderer.reset(live: false, from: 0, ruler: true, generation: 2)
+        MediaQueue.media.sync {
+            #expect(renderer.collectsVideoTiming)
+            #expect(renderer.droppedVideoFrames == 0)
+        }
+
+        enabled.withLock { $0 = false }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 3)
+        MediaQueue.media.sync { #expect(!renderer.collectsVideoTiming) }
+    }
+
     @Test func sendsPlaybackStatsOnlyWhenEnabled() async throws {
         @MainActor final class Box {
             var states: [RendererState] = []
@@ -162,10 +225,14 @@ private final class MediaRendererBundleToken {}
             duration: keyframe.duration, isKeyframe: true, data: keyframe.data
         )
         MediaQueue.media.sync { renderer.handle(.samples([future])) }
+        await waitUntil { box.states.contains { $0.playbackStats?.clockDrift != nil } }
+        #expect(box.states.contains { $0.playbackStats?.clockDrift != nil })
         renderer.pause(generation: 2)
         await waitUntil { box.states.contains { $0.generation == 2 } }
         let paused = try #require(box.states.first { $0.generation == 2 }?.playbackStats)
         #expect(paused.rate == 0)
+        // 一時停止の前の区間の時計のずれを持ち込まない
+        #expect(paused.clockDrift == nil)
         #expect(paused.presentedPTS == nil)
         #expect(paused.audioState == .waiting)
         #expect(paused.droppedVideoFrames > enabled.droppedVideoFrames)

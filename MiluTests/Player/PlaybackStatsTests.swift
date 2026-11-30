@@ -82,4 +82,12 @@ import Testing
         #expect(text.contains("音声レンダラ  失敗\n"))
         #expect(text.contains("受信量  —\n"))
     }
+
+    @Test func displayTextShowsClockDriftAndOutputLatency() {
+        var stats = PlaybackStats(mode: .recording, clock: 1)
+        #expect(stats.displayText.contains("時計のずれ (音声 − 実時間)  —  出力遅延 —\n"))
+        stats.clockDrift = -0.032
+        stats.audioOutputLatency = 0.0124
+        #expect(stats.displayText.contains("時計のずれ (音声 − 実時間)  -32 ms  出力遅延 12 ms\n"))
+    }
 }

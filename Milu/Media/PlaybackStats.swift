@@ -34,6 +34,10 @@ nonisolated struct PlaybackStats: Sendable {
     var sampleRate = 0.0
     /// エンキュー結果・flush・一時停止・キーフレーム待ちからの推定。レンダラ内部の状態は取得できない。
     var audioState: AudioState = .waiting
+    /// シンクロナイザの時計と実時間の進みの差 (`ClockDrift`)
+    var clockDrift: Double?
+    /// `AVAudioSession.outputLatency` (秒)
+    var audioOutputLatency: Double?
     var receivedBytes: Int64?
     var generation = 0
     var videoEpoch = 0
