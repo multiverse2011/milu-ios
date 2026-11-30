@@ -596,6 +596,103 @@ import Testing
         #expect(!backend.commandsEnabled)
     }
 
+    @Test func backgroundPlaybackOffPausesAndReturnsPausedAtTheSamePosition() async throws {
+        let (session, loaders, app, defaults) = try makeRungSession(kind: .recording)
+        defer { withExtendedLifetime(app) {} }
+        defaults.set(false, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        await session.start()
+        report(30, to: session)
+        #expect(session.phase == .playing)
+
+        // オフなら、再生中でも裏へ回ったら止めて接続を閉じる (#31)
+        session.enterBackground()
+        #expect(session.phase == .paused)
+        #expect(!session.isPlaying)
+
+        // 戻ると同じ位置から開き直し、一時停止のまま
+        let opened = loaders.all.count
+        session.enterForeground()
+        #expect(loaders.all.count == opened + 1)
+        #expect(params(loaders.last.url)["from"] == "30.000")
+        report(30, to: session)
+        #expect(session.phase == .paused)
+        #expect(!session.isPlaying)
+        await session.close()
+    }
+
+    /// 初回の読み込み (playback の GET) の最中に裏へ回ったら、読み終えても裏では開かない。戻ったときに 1 回だけ開く (#31)
+    @Test(arguments: [true, false])
+    func backgroundDuringFirstLoadDoesNotOpenUntilReturn(backgroundPlayback: Bool) async throws {
+        let holder = Box<RecordingSession?>(nil)
+        let transport = StubTransport { request in
+            if request.url?.lastPathComponent == "playback" {
+                await MainActor.run { holder.value?.enterBackground() }
+                return reply(request, 200, Self.playbackJSON)
+            }
+            return reply(request, 200)
+        }
+        let (app, defaults) = makeApp(transport)
+        defaults.set(backgroundPlayback, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        let loaders = Loaders()
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: try makeRecording(),
+            playable: [.h264],
+            app: app,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { loaders.all.append($0) }
+        )
+        holder.value = session
+        await session.start()
+        #expect(session.inBackground)
+        #expect(loaders.all.isEmpty)
+        #expect(session.phase == .paused)
+
+        session.enterForeground()
+        #expect(loaders.all.count == 1)
+        report(0, to: session)
+        // 読み込み中に裏へ回ったので、オンなら再生し、オフなら一時停止のまま
+        #expect(session.isPlaying == backgroundPlayback)
+        await session.close()
+    }
+
+    /// 初回の読み込み中に裏へ回っても、開始位置が決まる前の位置 (0) を「続きから」として送らない (#31)
+    @Test(arguments: [RecordingSession.Kind.recording, .chase])
+    func backgroundDuringFirstLoadDoesNotSendResume(kind: RecordingSession.Kind) async throws {
+        let holder = Box<RecordingSession?>(nil)
+        // 録画は playback、追っかけは options を読んでいる最中に裏へ回る
+        let gate = kind == .chase ? "options" : "playback"
+        let transport = StubTransport { request in
+            if request.url?.lastPathComponent == gate {
+                await MainActor.run { holder.value?.enterBackground() }
+            }
+            return request.url?.lastPathComponent == "playback"
+                ? reply(request, 200, Self.playbackJSON)
+                : reply(request, 200)
+        }
+        let (app, defaults) = makeApp(transport)
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: try makeRecording(),
+            playable: [.h264],
+            app: app,
+            kind: kind,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { _ in }
+        )
+        holder.value = session
+        await session.start()
+        #expect(session.inBackground)
+        // 送る Task が走りきるまで回す (送るなら transport に届く)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!transport.requests.contains { $0.url?.path.hasSuffix("/resume") == true })
+        await session.close()
+    }
+
     @Test func doesNotStealNowPlayingAndIgnoresStaleBackgroundVideoFailure() async throws {
         let backend = SpyNowPlayingBackend()
         let nowPlaying = NowPlayingController(backend: backend)

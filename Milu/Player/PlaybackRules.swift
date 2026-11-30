@@ -254,10 +254,15 @@ enum PlaybackRules {
     }
 
     /// ライブが裏に回ったとき接続を閉じるか。再生中 (`phase == .playing`) のときだけ閉じずに保つ。
-    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)
-    nonisolated static func shouldCloseLiveOnBackground(phase: PlaybackSession.Phase?, pictureInPicture: Bool = false) -> Bool {
+    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)。
+    /// バックグラウンド再生がオフなら、再生中でも閉じる (#31)
+    nonisolated static func shouldCloseLiveOnBackground(
+        phase: PlaybackSession.Phase?,
+        pictureInPicture: Bool = false,
+        backgroundPlayback: Bool = true
+    ) -> Bool {
         if pictureInPicture { return false }
-        return phase != .playing
+        return !backgroundPlayback || phase != .playing
     }
 
     /// 裏に回ったときに映像を流し続けるか。PiP の窓に出ている間は流す (#32・#48)。
@@ -267,6 +272,12 @@ enum PlaybackRules {
     }
 
     // MARK: ピクチャ・イン・ピクチャ (#48)
+
+    /// ホームへ戻ったときに自動で窓にするか (#31)。バックグラウンド再生がオフなら使わない。
+    /// 自動の窓は裏へ回る処理のあとに始まることがあり、そのとき「止める」と競合するため (既に出ている窓はそのまま保つ)
+    nonisolated static func startsPictureInPictureAutomatically(pictureInPicture: Bool, backgroundPlayback: Bool) -> Bool {
+        pictureInPicture && backgroundPlayback
+    }
 
     /// 窓に出す観られる範囲。ライブは終わりが無い。始まりは 0
     /// (負の無限を入れると start + duration が NaN になり得る)
@@ -278,18 +289,14 @@ enum PlaybackRules {
         phase == .paused || phase == .stopped || phase == .idle
     }
 
-    /// PiP の窓が閉じたときに、裏の決まり (#32) を引き直して閉じるか
-    nonisolated static func shouldCloseOnPictureInPictureEnd(inBackground: Bool, phase: PlaybackSession.Phase?) -> Bool {
-        inBackground && shouldCloseLiveOnBackground(phase: phase)
-    }
-
     /// ライブのタブの選択とアプリの前後から、次にすることを決める (#32・a901338)。
     nonisolated static func liveLifecycleAction(
         isSelected: Bool,
         appPhase: AppPhase,
         started: Bool,
         sessionPhase: PlaybackSession.Phase?,
-        pictureInPicture: Bool = false
+        pictureInPicture: Bool = false,
+        backgroundPlayback: Bool = true
     ) -> LiveLifecycleAction {
         guard isSelected else {
             return started ? .stop : .none
@@ -301,7 +308,11 @@ enum PlaybackRules {
             return .none
         case .background:
             guard started else { return .none }
-            return shouldCloseLiveOnBackground(phase: sessionPhase, pictureInPicture: pictureInPicture)
+            return shouldCloseLiveOnBackground(
+                phase: sessionPhase,
+                pictureInPicture: pictureInPicture,
+                backgroundPlayback: backgroundPlayback
+            )
                 ? .stop
                 : .keepInBackground
         }

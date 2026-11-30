@@ -183,8 +183,12 @@ enum RecordingRules {
     }
 
     /// PiP の窓が閉じたときに、裏の決まり (#32) を引き直して閉じるか
-    nonisolated static func shouldCloseOnPictureInPictureEnd(inBackground: Bool, phase: RecordingSession.Phase) -> Bool {
-        inBackground && shouldCloseOnBackground(phase: phase)
+    nonisolated static func shouldCloseOnPictureInPictureEnd(
+        inBackground: Bool,
+        phase: RecordingSession.Phase,
+        backgroundPlayback: Bool = true
+    ) -> Bool {
+        inBackground && shouldCloseOnBackground(phase: phase, backgroundPlayback: backgroundPlayback)
     }
 
     /// 映像の穴を、いまの位置から開き直して埋めるか (#32・#48)。
@@ -200,9 +204,14 @@ enum RecordingRules {
 
     /// 録画・追っかけが裏に回ったとき接続を閉じるか (#32)。
     /// 再生中 (`phase == .playing`) は接続と音を保ち、一時停止中・読み込み中など再生していないときは閉じる。
-    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)
-    nonisolated static func shouldCloseOnBackground(phase: RecordingSession.Phase, pictureInPicture: Bool = false) -> Bool {
+    /// PiP の窓に出ている間は、止めていても窓を消さない (#48)。
+    /// バックグラウンド再生がオフなら、再生中でも閉じる (#31)
+    nonisolated static func shouldCloseOnBackground(
+        phase: RecordingSession.Phase,
+        pictureInPicture: Bool = false,
+        backgroundPlayback: Bool = true
+    ) -> Bool {
         if pictureInPicture { return false }
-        return phase != .playing
+        return !backgroundPlayback || phase != .playing
     }
 }

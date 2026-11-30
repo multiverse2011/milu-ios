@@ -305,14 +305,40 @@ struct PlaybackRulesTests {
         #expect(range.duration == .positiveInfinity)
     }
 
-    @Test func shouldCloseAfterPictureInPictureEnds() {
-        // 窓を閉じた裏では #32 の決まりを引き直す
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .loading))
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .reconnecting))
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .paused))
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .playing) == false)
-        // 表にいるときは裏の決まりは関係ない
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: false, phase: .paused) == false)
+    @Test func liveLifecycleStopsWhenBackgroundPlaybackIsOff() {
+        // バックグラウンド再生がオフなら、再生中でも裏へ回ったら止める (#31)
+        #expect(PlaybackRules.shouldCloseLiveOnBackground(phase: .playing, backgroundPlayback: false) == true)
+        #expect(PlaybackRules.liveLifecycleAction(
+            isSelected: true, appPhase: .background, started: true, sessionPhase: .playing, backgroundPlayback: false
+        ) == .stop)
+        // 窓に出ている間は、窓で見ているので止めない
+        #expect(PlaybackRules.liveLifecycleAction(
+            isSelected: true, appPhase: .background, started: true, sessionPhase: .playing,
+            pictureInPicture: true, backgroundPlayback: false
+        ) == .keepInBackground)
+        // 表に出たときは関係ない
+        #expect(PlaybackRules.liveLifecycleAction(
+            isSelected: true, appPhase: .active, started: true, sessionPhase: .playing, backgroundPlayback: false
+        ) == .activate)
+    }
+
+    @Test func startsPictureInPictureAutomaticallyOnlyWhenBothAreOn() {
+        // バックグラウンド再生がオフなら、裏へ回ったときの「止める」と競合しないよう自動の窓は使わない (#31)
+        #expect(PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: true, backgroundPlayback: true))
+        #expect(!PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: true, backgroundPlayback: false))
+        #expect(!PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: false, backgroundPlayback: true))
+        #expect(!PlaybackRules.startsPictureInPictureAutomatically(pictureInPicture: false, backgroundPlayback: false))
+    }
+
+    @Test func playbackPreferencesDefaultToOn() throws {
+        let defaults = try #require(UserDefaults(suiteName: "PlaybackPreferences-\(UUID().uuidString)"))
+        // 既定はオンで、今までと同じ動き (#31)
+        #expect(PlaybackPreferences.pictureInPictureEnabled(defaults))
+        #expect(PlaybackPreferences.backgroundPlaybackEnabled(defaults))
+        defaults.set(false, forKey: PlaybackPreferences.pictureInPictureKey)
+        defaults.set(false, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        #expect(!PlaybackPreferences.pictureInPictureEnabled(defaults))
+        #expect(!PlaybackPreferences.backgroundPlaybackEnabled(defaults))
     }
 
     @Test func liveLifecycleKeepsTheWindowOpen() {

@@ -19,6 +19,9 @@ final class PictureInPicture: NSObject {
         var pictureInPictureTimeRange: CMTimeRange { get }
         func setPictureInPicturePlaying(_ playing: Bool)
         func skipPictureInPicture(by seconds: Double)
+        /// 窓を出し始めた (ボタン・自動のどちらも)。始まるまでの間も窓ありとして裏で閉じない (#31)。
+        /// 始まらなかったときも `pictureInPictureDidChange(false)` が来る
+        func pictureInPictureWillStart()
         /// 窓に入った・出た。裏にいる間の映像の止め方が変わる (#32)
         func pictureInPictureDidChange(_ active: Bool)
     }
@@ -52,6 +55,12 @@ final class PictureInPicture: NSObject {
 
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
 
+    /// 再生中にホームへ戻ったら自動で小さい窓にするか (#48)。設定で PiP を切ったら止める (#31)
+    var startsAutomatically: Bool {
+        get { controller?.canStartPictureInPictureAutomaticallyFromInline ?? false }
+        set { controller?.canStartPictureInPictureAutomaticallyFromInline = newValue }
+    }
+
     /// `linear` はスキップのボタンを出さない (ライブはタイムシフトが無い・D17)
     init?(displayLayer: AVSampleBufferDisplayLayer, source: Source, linear: Bool) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
@@ -81,6 +90,7 @@ final class PictureInPicture: NSObject {
         // 利用者が押したときは、前の「止めるべき」の印を捨ててから始める
         stopsWhenStarted = false
         starting = true
+        source?.pictureInPictureWillStart()
         controller?.startPictureInPicture()
     }
 
@@ -195,6 +205,7 @@ extension PictureInPicture: @preconcurrency AVPictureInPictureSampleBufferPlayba
 extension PictureInPicture: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         starting = true
+        source?.pictureInPictureWillStart()
         // 起動の最中に止めるよう言われていれば、その場で取り消す
         if stopsWhenStarted {
             pictureInPictureController.stopPictureInPicture()
@@ -250,10 +261,12 @@ final class PictureInPicture: NSObject {
         var pictureInPictureTimeRange: CMTimeRange { get }
         func setPictureInPicturePlaying(_ playing: Bool)
         func skipPictureInPicture(by seconds: Double)
+        func pictureInPictureWillStart()
         func pictureInPictureDidChange(_ active: Bool)
     }
 
     var isActive: Bool { false }
+    var startsAutomatically = false
 
     init?(displayLayer: AVSampleBufferDisplayLayer, source: Source, linear: Bool) {
         super.init()

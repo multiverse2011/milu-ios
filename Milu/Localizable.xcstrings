@@ -1069,6 +1069,26 @@
         }
       }
     },
+    "バックグラウンドで再生を続ける" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Playing in the Background"
+          }
+        }
+      }
+    },
+    "バックグラウンド再生をオフにすると、ホームへ戻っても自動で小さい窓にしません。窓はピクチャ・イン・ピクチャのボタンから出せます。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When Background Playback is off, the app does not enter Picture in Picture automatically when you go to the Home Screen. You can still use the Picture in Picture button."
+          }
+        }
+      }
+    },
     "バラエティ" : {
       "localizations" : {
         "en" : {
@@ -1095,6 +1115,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter Picture in Picture"
+          }
+        }
+      }
+    },
+    "ピクチャ・イン・ピクチャを使う" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Picture in Picture"
           }
         }
       }

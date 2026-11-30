@@ -95,7 +95,8 @@ final class LiveModel {
             appPhase: appPhase,
             started: started,
             sessionPhase: session?.phase,
-            pictureInPicture: session?.pictureInPictureActive ?? false
+            pictureInPicture: session?.pictureInPictureShown ?? false,
+            backgroundPlayback: PlaybackPreferences.backgroundPlaybackEnabled(defaults)
         ) {
         case .activate:
             let wasBackgrounded = backgrounded
