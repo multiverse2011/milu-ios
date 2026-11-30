@@ -28,6 +28,15 @@ struct PictureInPictureTests {
         func pictureInPictureDidChange(_ active: Bool) { events.append("didChange(\(active))") }
     }
 
+    private func makeRecording() throws -> Recording {
+        try JSONDecoder().decode(Recording.self, from: Data("""
+        {"id":1,"title":"番組","name":"番組","serviceId":10,"serviceName":"局",
+         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":null,"watchedAt":null,
+         "recording":false,"chase":null,"cmReliable":false,"poster":null,
+         "files":[],"audio":"","audios":[]}
+        """.utf8))
+    }
+
     private func makeDefaults(pictureInPicture: Bool?, backgroundPlayback: Bool?) -> UserDefaults {
         let name = "PictureInPictureTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -46,12 +55,7 @@ struct PictureInPictureTests {
     func recordingFollowsPictureInPicturePreference(
         pictureInPicture: Bool?, backgroundPlayback: Bool?, button: Bool, automatic: Bool
     ) async throws {
-        let recording = try JSONDecoder().decode(Recording.self, from: Data("""
-        {"id":1,"title":"番組","name":"番組","serviceId":10,"serviceName":"局",
-         "startAt":0,"endAt":60000,"durationMs":60000,"resumeMs":null,"watchedAt":null,
-         "recording":false,"chase":null,"cmReliable":false,"poster":null,
-         "files":[],"audio":"","audios":[]}
-        """.utf8))
+        let recording = try makeRecording()
         let session = RecordingSession(
             baseURL: URL(string: "http://127.0.0.1:9")!,
             token: nil,
@@ -101,6 +105,48 @@ struct PictureInPictureTests {
         session.open(service, liveCodecs: [.h264])
         #expect(!session.canPictureInPicture)
         session.close()
+    }
+
+    /// ボタンで出し始めた窓 (willStart 済み・didStart 前) は、裏で接続を閉じたら取り消す (#31)
+    @Test func closingForBackgroundCancelsAWindowBeingStarted() async throws {
+        let transport = StubTransport { request in
+            request.url?.lastPathComponent == "playback"
+                ? reply(request, 200, """
+                {"duration":60,"axis":"encoded","audios":[],"offers":[{"codec":"h264","way":"stream"}]}
+                """)
+                : reply(request, 200)
+        }
+        let defaults = makeDefaults(pictureInPicture: nil, backgroundPlayback: nil)
+        defaults.set("http://127.0.0.1:3000", forKey: "serverURL")
+        var service = ConnectionService(transport: transport)
+        service.retryDelay = .zero
+        service.sleep = { _ in }
+        let app = AppModel(
+            service: service, keychain: StubTokenStore(), defaults: defaults, startsEvents: false, transport: transport
+        )
+        defer { withExtendedLifetime(app) {} }
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: try makeRecording(),
+            playable: [.h264],
+            app: app,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { _ in }
+        )
+        await session.start()
+        #expect(session.phase == .loading)
+        let pip = try #require(session.pictureInPicture)
+        let controller = AVPictureInPictureController(
+            contentSource: .init(sampleBufferDisplayLayer: session.displayLayer, playbackDelegate: pip)
+        )
+        pip.pictureInPictureControllerWillStartPictureInPicture(controller)
+        // 読み込み中なので閉じる。始まりかけの窓も出さない
+        session.enterBackground()
+        pip.pictureInPictureControllerDidStartPictureInPicture(controller)
+        #expect(!session.pictureInPictureActive)
+        await session.close()
     }
 
     private func make(linear: Bool = false) throws -> (PictureInPicture, AVPictureInPictureController, SpySource) {
