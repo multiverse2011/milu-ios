@@ -220,6 +220,17 @@ import Testing
         #expect(RecordingRules.shouldCloseOnBackground(phase: .stopped) == true)
     }
 
+    @Test func shouldCloseOnBackgroundWhenBackgroundPlaybackIsOff() {
+        // バックグラウンド再生がオフなら、再生中でも閉じる (#31)
+        #expect(RecordingRules.shouldCloseOnBackground(phase: .playing, backgroundPlayback: false) == true)
+        #expect(RecordingRules.shouldCloseOnBackground(phase: .paused, backgroundPlayback: false) == true)
+        // 窓に出ている間は、窓で見ているので閉じない
+        #expect(RecordingRules.shouldCloseOnBackground(phase: .playing, pictureInPicture: true, backgroundPlayback: false) == false)
+        // 窓を閉じた裏でも同じ決まりを引き直す
+        #expect(RecordingRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .playing, backgroundPlayback: false))
+        #expect(RecordingRules.shouldCloseOnPictureInPictureEnd(inBackground: false, phase: .playing, backgroundPlayback: false) == false)
+    }
+
     @Test func shouldNotCloseOnBackgroundInPictureInPicture() {
         // PiP の窓に出ている間は、止めていても窓を消さない (#48)
         #expect(RecordingRules.shouldCloseOnBackground(phase: .paused, pictureInPicture: true) == false)

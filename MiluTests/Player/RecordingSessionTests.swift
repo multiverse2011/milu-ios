@@ -596,6 +596,30 @@ import Testing
         #expect(!backend.commandsEnabled)
     }
 
+    @Test func backgroundPlaybackOffPausesAndReturnsPausedAtTheSamePosition() async throws {
+        let (session, loaders, app, defaults) = try makeRungSession(kind: .recording)
+        defer { withExtendedLifetime(app) {} }
+        defaults.set(false, forKey: PlaybackPreferences.backgroundPlaybackKey)
+        await session.start()
+        report(30, to: session)
+        #expect(session.phase == .playing)
+
+        // オフなら、再生中でも裏へ回ったら止めて接続を閉じる (#31)
+        session.enterBackground()
+        #expect(session.phase == .paused)
+        #expect(!session.isPlaying)
+
+        // 戻ると同じ位置から開き直し、一時停止のまま
+        let opened = loaders.all.count
+        session.enterForeground()
+        #expect(loaders.all.count == opened + 1)
+        #expect(params(loaders.last.url)["from"] == "30.000")
+        report(30, to: session)
+        #expect(session.phase == .paused)
+        #expect(!session.isPlaying)
+        await session.close()
+    }
+
     @Test func doesNotStealNowPlayingAndIgnoresStaleBackgroundVideoFailure() async throws {
         let backend = SpyNowPlayingBackend()
         let nowPlaying = NowPlayingController(backend: backend)
