@@ -399,7 +399,7 @@ private struct TVGuideBoard: View {
     /// 決定は Button で受ける (`.onTapGesture` では 1 回目の決定が届かないことがあった、#20)。
     /// tvOS 26/27 では標準の style の Button に `.focusEffectDisabled()` を付けても格子を囲む縁が
     /// 消えなかった (#7) ので、label をそのまま返す `FocusTargetButtonStyle` を当てる
-    /// (これで縁が出ないかは実機で確認中)。強調はマス側で描く
+    /// (実機で縁が出ないことを確認済み)。強調はマス側で描く
     private func focusTargets(
         _ columns: [(column: Int, usable: Bool, label: String)], size: CGSize, now: Date, scrollX: Double
     ) -> some View {
