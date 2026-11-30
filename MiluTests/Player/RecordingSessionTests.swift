@@ -658,6 +658,41 @@ import Testing
         await session.close()
     }
 
+    /// 初回の読み込み中に裏へ回っても、開始位置が決まる前の位置 (0) を「続きから」として送らない (#31)
+    @Test(arguments: [RecordingSession.Kind.recording, .chase])
+    func backgroundDuringFirstLoadDoesNotSendResume(kind: RecordingSession.Kind) async throws {
+        let holder = Box<RecordingSession?>(nil)
+        // 録画は playback、追っかけは options を読んでいる最中に裏へ回る
+        let gate = kind == .chase ? "options" : "playback"
+        let transport = StubTransport { request in
+            if request.url?.lastPathComponent == gate {
+                await MainActor.run { holder.value?.enterBackground() }
+            }
+            return request.url?.lastPathComponent == "playback"
+                ? reply(request, 200, Self.playbackJSON)
+                : reply(request, 200)
+        }
+        let (app, defaults) = makeApp(transport)
+        let session = RecordingSession(
+            baseURL: URL(string: "http://127.0.0.1:9")!,
+            token: nil,
+            recording: try makeRecording(),
+            playable: [.h264],
+            app: app,
+            kind: kind,
+            defaults: defaults,
+            nowPlaying: NowPlayingController(backend: SpyNowPlayingBackend()),
+            startStream: { _ in }
+        )
+        holder.value = session
+        await session.start()
+        #expect(session.inBackground)
+        // 送る Task が走りきるまで回す (送るなら transport に届く)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!transport.requests.contains { $0.url?.path.hasSuffix("/resume") == true })
+        await session.close()
+    }
+
     @Test func doesNotStealNowPlayingAndIgnoresStaleBackgroundVideoFailure() async throws {
         let backend = SpyNowPlayingBackend()
         let nowPlaying = NowPlayingController(backend: backend)
