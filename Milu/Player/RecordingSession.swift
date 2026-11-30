@@ -234,7 +234,10 @@ final class RecordingSession {
                 return
             }
             Self.logger.info("recording open id=\(self.recording.id, privacy: .public) from=\(self.position, privacy: .public)")
-            openStream(from: position)
+            // 読み込み中に裏へ回って閉じていたら、ここでは開かず戻ったときに開く (#31)
+            if !pendingSeekOnReturn {
+                openStream(from: position)
+            }
             initialChaptersTask = Task { [weak self] in
                 await self?.reloadChapters()
             }
@@ -277,7 +280,10 @@ final class RecordingSession {
             now: Date(),
             scheduled: scheduledDuration
         )
-        openStream(from: position)
+        // 読み込み中に裏へ回って閉じていたら、ここでは開かず戻ったときに開く (#31)
+        if !pendingSeekOnReturn {
+            openStream(from: position)
+        }
     }
 
     /// いま録れている所まで。これまでで一番先まで見た値と、この接続で分かる値の大きいほう
@@ -328,7 +334,7 @@ final class RecordingSession {
     }
 
     /// 裏に回ったとき (#32)。再生中は接続と音を保って映像の層だけ止め、
-    /// 一時停止中など再生していないときは接続を閉じて位置を預ける。
+    /// 一時停止中など再生していないとき、またはバックグラウンド再生がオフのときは接続を閉じて位置を預ける (#31)。
     /// PiP の窓に出ている間は、止めていても閉じない (#48)
     func enterBackground() {
         guard !inBackground else { return }
@@ -352,11 +358,15 @@ final class RecordingSession {
     /// バックグラウンド再生がオフなら、再生中でも一時停止してから閉じ、戻っても一時停止のままにする (#31)
     private func closeForBackground() {
         let pauses = !PlaybackPreferences.backgroundPlaybackEnabled(defaults)
-        if pauses, phase == .playing {
+        let wasPlaying = pauses && phase == .playing
+        if wasPlaying {
+            // 一時停止で観た位置も送る
             togglePlay()
         }
         guard phase == .paused || phase == .loading || phase == .reconnecting else { return }
-        sendResume(at: position)
+        if !wasPlaying {
+            sendResume(at: position)
+        }
         pendingSeekOnReturn = true
         pausedOnReturn = phase == .paused || pendingPause || pauses
         cancelTrial()
@@ -706,7 +716,10 @@ final class RecordingSession {
     /// 設定の「ピクチャ・イン・ピクチャを使う」を読み直し、ボタンと自動の窓に効かせる (#31)
     private func applyPictureInPicturePreference() {
         pictureInPictureEnabled = PlaybackPreferences.pictureInPictureEnabled(defaults)
-        pictureInPicture?.startsAutomatically = pictureInPictureEnabled
+        pictureInPicture?.startsAutomatically = PlaybackRules.startsPictureInPictureAutomatically(
+            pictureInPicture: pictureInPictureEnabled,
+            backgroundPlayback: PlaybackPreferences.backgroundPlaybackEnabled(defaults)
+        )
     }
 
     func togglePictureInPicture() {

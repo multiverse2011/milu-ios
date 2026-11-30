@@ -38,6 +38,8 @@ struct SettingsView: View {
                 Toggle("バックグラウンドで再生を続ける", isOn: $backgroundPlayback)
             } header: {
                 Text(String(localized: "再生 (設定)", defaultValue: "再生"))
+            } footer: {
+                Text("バックグラウンド再生をオフにすると、ホームへ戻っても自動で小さい窓にしません。窓はピクチャ・イン・ピクチャのボタンから出せます。")
             }
 
             PlaybackStatsSettings()

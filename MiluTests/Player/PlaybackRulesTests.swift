@@ -305,16 +305,6 @@ struct PlaybackRulesTests {
         #expect(range.duration == .positiveInfinity)
     }
 
-    @Test func shouldCloseAfterPictureInPictureEnds() {
-        // 窓を閉じた裏では #32 の決まりを引き直す
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .loading))
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .reconnecting))
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .paused))
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: true, phase: .playing) == false)
-        // 表にいるときは裏の決まりは関係ない
-        #expect(PlaybackRules.shouldCloseOnPictureInPictureEnd(inBackground: false, phase: .paused) == false)
-    }
-
     @Test func liveLifecycleStopsWhenBackgroundPlaybackIsOff() {
         // バックグラウンド再生がオフなら、再生中でも裏へ回ったら止める (#31)
         #expect(PlaybackRules.shouldCloseLiveOnBackground(phase: .playing, backgroundPlayback: false) == true)

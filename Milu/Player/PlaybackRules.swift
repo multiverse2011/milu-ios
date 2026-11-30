@@ -273,9 +273,10 @@ enum PlaybackRules {
 
     // MARK: ピクチャ・イン・ピクチャ (#48)
 
-    /// ホームへ戻ったときに自動で窓にするか (#31)
+    /// ホームへ戻ったときに自動で窓にするか (#31)。バックグラウンド再生がオフなら使わない。
+    /// 自動の窓は裏へ回る処理のあとに始まることがあり、そのとき「止める」と競合するため (既に出ている窓はそのまま保つ)
     nonisolated static func startsPictureInPictureAutomatically(pictureInPicture: Bool, backgroundPlayback: Bool) -> Bool {
-        pictureInPicture
+        pictureInPicture && backgroundPlayback
     }
 
     /// 窓に出す観られる範囲。ライブは終わりが無い。始まりは 0
@@ -286,11 +287,6 @@ enum PlaybackRules {
     /// 読み込み中・繋ぎ直しは動き続けている扱い (そうしないと、窓で再生を押した直後に「一時停止」の絵になる)
     nonisolated static func pictureInPictureIsPaused(phase: PlaybackSession.Phase) -> Bool {
         phase == .paused || phase == .stopped || phase == .idle
-    }
-
-    /// PiP の窓が閉じたときに、裏の決まり (#32) を引き直して閉じるか
-    nonisolated static func shouldCloseOnPictureInPictureEnd(inBackground: Bool, phase: PlaybackSession.Phase?) -> Bool {
-        inBackground && shouldCloseLiveOnBackground(phase: phase)
     }
 
     /// ライブのタブの選択とアプリの前後から、次にすることを決める (#32・a901338)。

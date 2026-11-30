@@ -343,7 +343,10 @@ final class PlaybackSession {
     /// 設定の「ピクチャ・イン・ピクチャを使う」を読み直し、ボタンと自動の窓に効かせる (#31)
     private func applyPictureInPicturePreference() {
         pictureInPictureEnabled = PlaybackPreferences.pictureInPictureEnabled(defaults)
-        pictureInPicture?.startsAutomatically = pictureInPictureEnabled
+        pictureInPicture?.startsAutomatically = PlaybackRules.startsPictureInPictureAutomatically(
+            pictureInPicture: pictureInPictureEnabled,
+            backgroundPlayback: PlaybackPreferences.backgroundPlaybackEnabled(defaults)
+        )
     }
 
     func togglePictureInPicture() {
