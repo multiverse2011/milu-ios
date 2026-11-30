@@ -524,6 +524,7 @@ final class RecordingSession {
         // 最初のコマより前に動かしたときは、止めずにその位置から映す
         pendingPause = firstFrameSeen && !wasPlaying
         position = clamped
+        policy.forgetReceivedEnd()
         Self.logger.info("\(self.isChase ? "chase" : "recording") seek to \(clamped, privacy: .public)")
         openStream(from: clamped)
         if nowPlaying.currentOwner == nowPlayingID {
@@ -558,6 +559,7 @@ final class RecordingSession {
         let wasPlaying = isPlaying
         isPlaying = false
         pendingPause = !wasPlaying
+        policy.forgetReceivedEnd()
         openStream(from: position)
     }
 
@@ -1005,7 +1007,7 @@ final class RecordingSession {
         let actions = empty
             ? policy.handle(.empty, position: position, duration: duration)
             : policy.handle(.closed, position: position, duration: duration,
-                            received: position + rendererState.buffered)
+                            received: receivedThrough)
         if actions == [.end] {
             // HTTP の終端が、バッファの再生や最初のコマの通知より先に届くことがある。
             drainingRecordingEnd = true
@@ -1013,6 +1015,11 @@ final class RecordingSession {
             return
         }
         apply(actions)
+    }
+
+    /// 受け取り終えた位置 (位置 + 先読み)。開き直してからこの世代の状態がまだ届いていなければ、分からないので `nil`
+    private var receivedThrough: Double? {
+        rendererState.isPlaying || rendererState.buffered > 0 ? position + rendererState.buffered : nil
     }
 
     /// 追っかけが閉じた (番組が替わった・録り終えた)。届いたぶんを観てから状態を見る (3.3)
@@ -1038,6 +1045,7 @@ final class RecordingSession {
             finishPlayback()
             return
         }
+        // received は渡さない。録画中は同じ所で閉じても終わりではない
         apply(policy.handle(.closed, position: position, duration: duration))
     }
 

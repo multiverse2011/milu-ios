@@ -75,12 +75,31 @@ import Testing
     }
 
     @Test func closedAtDifferentReceivedEndsKeepsReopening() {
-        // 途中でサーバが変換を止めたときは、これまでどおり開き直す
+        // 別々の所で閉じたなら開き直す
         var policy = policy()
         #expect(policy.handle(.closed, position: 600, duration: 1790, received: 610)
             == [.reopen(from: 600, after: 0)])
         #expect(policy.handle(.closed, position: 900, duration: 1790, received: 912)
             == [.reopen(from: 900, after: 0)])
+    }
+
+    @Test func sameReceivedEndMeansWithinOneSecond() {
+        var apart = policy()
+        _ = apart.handle(.closed, position: 1797, duration: 1830, received: 1815)
+        #expect(apart.handle(.closed, position: 1806, duration: 1830, received: 1816.5)
+            == [.reopen(from: 1806, after: 0)])
+        var close = policy()
+        _ = close.handle(.closed, position: 1797, duration: 1830, received: 1815)
+        #expect(close.handle(.closed, position: 1806, duration: 1830, received: 1815.1) == [.end])
+    }
+
+    @Test func forgettingTheReceivedEndKeepsReopening() {
+        // 利用者のシーク・画質の切り替えのあとは、前の閉じた所と比べない
+        var policy = policy()
+        _ = policy.handle(.closed, position: 1797, duration: 1830, received: 1815)
+        policy.forgetReceivedEnd()
+        #expect(policy.handle(.closed, position: 1806, duration: 1830, received: 1815)
+            == [.reopen(from: 1806, after: 0)])
     }
 
     @Test func failuresBackOffToOneTwoFourEightTen() {

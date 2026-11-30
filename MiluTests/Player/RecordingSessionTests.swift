@@ -354,25 +354,81 @@ import Testing
         await session.close()
     }
 
-    @Test func streamClosedWithTheTailBufferedPlaysToTheEndWithoutReopening() async throws {
+    private func plainRecordingSession() async throws -> (RecordingSession, AppModel) {
         let transport = StubTransport { request in
             request.url?.lastPathComponent == "playback"
                 ? reply(request, 200, Self.playbackJSON)
                 : reply(request, 200)
         }
         let (session, app) = try recordingSession(transport)
-        defer { withExtendedLifetime(app) {} }
         await session.start()
+        return (session, app)
+    }
+
+    /// 閉じて、自動の開き直しで世代が進むまで待つ
+    private func closeAndWaitForReopen(_ session: RecordingSession) async {
         let generation = session.generation
-        // 尺 60 秒のうち、40 秒の所で最後まで受け取り終えて閉じた (#39)
+        session.handleFinish(empty: false)
+        #expect(session.phase == .reconnecting)
+        await waitUntil { session.generation != generation }
+    }
+
+    @Test func streamClosedWithTheTailBufferedPlaysToTheEndWithoutReopening() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        let generation = session.generation
+        // 尺 60 秒。位置 40 秒・先読み 19 秒で、59 秒 (末尾 1 秒手前) まで受け取り終えて閉じた (#39)
         report(40, to: session, buffered: 19)
         session.handleFinish(empty: false)
-        #expect(session.phase != .reconnecting)
+        #expect(session.phase == .playing)
         report(50, to: session, buffered: 9)
         #expect(!session.finished)
         report(59, to: session, buffered: 0, recordingEndDrained: true)
         #expect(session.finished)
         #expect(session.generation == generation)
+        await session.close()
+    }
+
+    @Test func streamClosedAgainAtTheSameReceivedEndPlaysToTheEnd() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        // 尺 60 秒だがファイルは 50 秒で終わる。位置 30・先読み 20 で 50 秒まで受け取って閉じる (#39)
+        report(30, to: session, buffered: 20)
+        await closeAndWaitForReopen(session)
+        let generation = session.generation
+        // 開き直しても、また 50 秒まで受け取って閉じる
+        report(45, to: session, buffered: 5.4)
+        session.handleFinish(empty: false)
+        #expect(session.phase == .playing)
+        report(50, to: session, buffered: 0, recordingEndDrained: true)
+        #expect(session.finished)
+        #expect(session.generation == generation)
+        await session.close()
+    }
+
+    @Test func seekForgetsTheReceivedEndOfTheEarlierClose() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        // 途中 (30 秒まで受け取った所) でサーバが閉じた
+        report(20, to: session, buffered: 10)
+        await closeAndWaitForReopen(session)
+        // 利用者がシークしたあと、たまたま同じ 30 秒まで受け取って閉じても終わりにしない
+        session.seek(to: 25)
+        report(25, to: session, buffered: 5)
+        session.handleFinish(empty: false)
+        #expect(session.phase == .reconnecting)
+        #expect(!session.finished)
+        await session.close()
+    }
+
+    @Test func closesBeforeAnyStateOfTheStreamDoNotEndThePlayback() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        // その世代の状態がまだ届かないうちに、同じ所で 2 回閉じた。先読みが分からないので終わりにしない
+        await closeAndWaitForReopen(session)
+        session.handleFinish(empty: false)
+        #expect(session.phase == .reconnecting)
+        #expect(!session.finished)
         await session.close()
     }
 

@@ -53,8 +53,14 @@ struct RecordingPlaybackPolicy: Equatable, Sendable {
         lastClosedPosition = nil
     }
 
+    /// 利用者の操作 (シーク・画質の切り替え) で開き直したら、前に閉じた所とは比べない
+    nonisolated mutating func forgetReceivedEnd() {
+        lastReceivedEnd = nil
+    }
+
     /// `position` はいま観ている位置 (秒)。リクエストし直すときはそこから開く。
-    /// `received` は受け取り終えた位置 (位置 + 先読み)。渡したときは `.closed` の終わりをそれで見る
+    /// `received` は受け取り終えた位置 (位置 + 先読み。`position` 以上)。渡したときは `.closed` の終わりを
+    /// それで見て、直前に閉じたときと同じ受け取り位置 (1 秒以内) で閉じたら終わりと見なす
     nonisolated mutating func handle(
         _ event: RecordingEvent,
         position: Double,
@@ -64,18 +70,20 @@ struct RecordingPlaybackPolicy: Equatable, Sendable {
         switch event {
         case .closed:
             // 尺の手前で閉じたのは、サーバが変換を止めたとき (3.3)。ただし末尾 5 秒で閉じたのは
-            // 録画の終わり (ファイルの尺と最後のコマが数秒ずれる) なので、終わりとして扱う
+            // 録画の終わり (ファイルの尺と最後のコマが数秒ずれる) なので、終わりとして扱う。
             // 閉じた時点で先読みしているので、再生位置ではなく受け取り終えた位置で見る (#39)
             let end = max(position, received ?? position)
-            if RecordingRules.isFinished(position: position, duration: duration)
-                || (duration > 0 && duration - end <= 5) {
+            if duration > 0 && duration - end <= 5 {
                 return [.end]
             }
-            // 開き直しても同じ所まで受け取って閉じたなら、そこがファイルの終わり (尺が最後のコマより長い録画)
-            if received != nil, let last = lastReceivedEnd, abs(end - last) <= 1 {
-                return [.end]
+            if received != nil {
+                // 開き直しても同じ所まで受け取って閉じたら、ファイルの終わりと見なす (尺が最後のコマより
+                // 長い録画)。サーバが途中の同じ所で止まり続ける場合も、そこで終わる
+                if let last = lastReceivedEnd, abs(end - last) <= 1 {
+                    return [.end]
+                }
+                lastReceivedEnd = end
             }
-            if received != nil { lastReceivedEnd = end }
             // 同じ位置で続けて閉じるなら、休みなく開き直さず待ちを伸ばす (ライブの 30 秒以内と同じ)
             let repeated = lastClosedPosition.map { abs(position - $0) <= 1 } ?? false
             lastClosedPosition = position
