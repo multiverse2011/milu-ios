@@ -357,6 +357,8 @@ final class RecordingSession {
     /// PiP の窓を閉じたときに裏の決まりを引き直すときにも走らせる (#48)。
     /// バックグラウンド再生がオフなら、再生中でも一時停止してから閉じ、戻っても一時停止のままにする (#31)
     private func closeForBackground() {
+        // ボタンで出し始めた窓 (didStart 前) は始まったところで閉じる。出ている窓は shouldCloseOnBackground が先に保つので、ここには来ない
+        pictureInPicture?.stop()
         let pauses = !PlaybackPreferences.backgroundPlaybackEnabled(defaults)
         let wasPlaying = pauses && phase == .playing
         if wasPlaying {
