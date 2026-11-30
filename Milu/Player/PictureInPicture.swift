@@ -90,6 +90,7 @@ final class PictureInPicture: NSObject {
         // 利用者が押したときは、前の「止めるべき」の印を捨ててから始める
         stopsWhenStarted = false
         starting = true
+        source?.pictureInPictureWillStart()
         controller?.startPictureInPicture()
     }
 
@@ -204,6 +205,7 @@ extension PictureInPicture: @preconcurrency AVPictureInPictureSampleBufferPlayba
 extension PictureInPicture: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         starting = true
+        source?.pictureInPictureWillStart()
         // 起動の最中に止めるよう言われていれば、その場で取り消す
         if stopsWhenStarted {
             pictureInPictureController.stopPictureInPicture()

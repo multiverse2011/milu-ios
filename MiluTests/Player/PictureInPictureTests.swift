@@ -139,6 +139,14 @@ struct PictureInPictureTests {
 
     private struct StartFailed: Error {}
 
+    /// delegate の呼び出しに渡すだけの controller。セッションの層に 2 つ目の controller を作ると、
+    /// AVKit がその層の持ち主を差し替え、解放後に触ってクラッシュするので、別の層で作る
+    private func delegateController(for pip: PictureInPicture) -> AVPictureInPictureController {
+        AVPictureInPictureController(
+            contentSource: .init(sampleBufferDisplayLayer: AVSampleBufferDisplayLayer(), playbackDelegate: pip)
+        )
+    }
+
     /// ボタンで出し始めた窓 (didStart 前) に裏へ回っても、窓ありとして閉じない。
     /// 始まらなかった・窓を閉じたら、裏の決まりを引き直して閉じる (#31)
     @Test(arguments: [true, false])
@@ -153,9 +161,7 @@ struct PictureInPictureTests {
         ))
         #expect(session.phase == .playing)
         let pip = try #require(session.pictureInPicture)
-        let controller = AVPictureInPictureController(
-            contentSource: .init(sampleBufferDisplayLayer: session.displayLayer, playbackDelegate: pip)
-        )
+        let controller = delegateController(for: pip)
         pip.pictureInPictureControllerWillStartPictureInPicture(controller)
         #expect(session.pictureInPictureShown)
 
@@ -191,9 +197,7 @@ struct PictureInPictureTests {
         )
         session.setUp()
         let pip = try #require(session.pictureInPicture)
-        let controller = AVPictureInPictureController(
-            contentSource: .init(sampleBufferDisplayLayer: session.displayLayer, playbackDelegate: pip)
-        )
+        let controller = delegateController(for: pip)
         pip.pictureInPictureControllerWillStartPictureInPicture(controller)
         #expect(session.pictureInPictureShown)
         #expect(PlaybackRules.liveLifecycleAction(

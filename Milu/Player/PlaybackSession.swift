@@ -879,9 +879,12 @@ extension PlaybackSession: PictureInPicture.Source {
 
     func skipPictureInPicture(by seconds: Double) {}
 
-    func pictureInPictureWillStart() {}
+    func pictureInPictureWillStart() {
+        pictureInPictureShown = true
+    }
 
     func pictureInPictureDidChange(_ active: Bool) {
+        pictureInPictureShown = active
         pictureInPictureActive = active
         // 裏にいる間に窓が開いた・閉じたときは、映像の止め方が変わる
         if inBackground {

@@ -58,8 +58,8 @@ struct LiveView: View {
                 app: app
             )
         }
-        // PiP の窓が開いた・閉じたときも、裏の決まり (#32) を引き直す (#48)
-        .onChange(of: model.session?.pictureInPictureActive) { _, _ in
+        // PiP の窓が開いた・閉じたとき (出し始めて始まらなかったときも) 裏の決まり (#32) を引き直す (#48・#31)
+        .onChange(of: model.session?.pictureInPictureShown) { _, _ in
             model.handleLifecycle(
                 isSelected: isSelected,
                 appPhase: Self.appPhase(scenePhase),
