@@ -698,7 +698,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             if syncLogging { Self.logger.notice("audio flushed: output configuration changed") }
             if collectsPlaybackStats { statsAudioState = .flushRequested }
         case .cancelledDueToFlush:
-            break
+            lastAudioEnd = nil
         case .cancelledDueToError(let error):
             audioFailed = true
             Self.logger.error("audio failed: \(error.localizedDescription, privacy: .public)")
