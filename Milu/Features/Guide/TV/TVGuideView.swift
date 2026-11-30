@@ -110,9 +110,12 @@ private struct TVGuideBoard: View {
     private var from: Double { Double(model.tvFrom) }
     private var to: Double { Double(model.tvTo) }
 
-    private var totalHeight: Double {
-        GuideLayout.height(rangeStart: from, rangeEnd: to, pointsPerMinute: GuideLayout.tvPointsPerMinute)
+    private func totalHeight(_ range: TimeRange) -> Double {
+        GuideLayout.height(rangeStart: range.from, rangeEnd: range.to, pointsPerMinute: GuideLayout.tvPointsPerMinute)
     }
+
+    /// 表の時刻の範囲。`from` / `to` は読むたびに放送日の暦計算をするので、grid で読んだ範囲を、番組ごと・目盛りごとに読む描画側へ渡す
+    private typealias TimeRange = (from: Double, to: Double)
 
     private var contentWidth: Double {
         max(0, Double(guide.services.count) * (GuideLayout.tvColumnWidth + GuideLayout.tvColumnGap) - GuideLayout.tvColumnGap)
@@ -319,6 +322,8 @@ private struct TVGuideBoard: View {
     }
 
     private func grid(size: CGSize, now: Date) -> some View {
+        let range: TimeRange = (from: from, to: to)
+        let days = model.tvDays
         let rows = rowRange(size: size)
         let columnsInRange = columnRange(size: size)
         let focusColumns = columnsInRange.map { column in
@@ -330,15 +335,15 @@ private struct TVGuideBoard: View {
         let focused = opened == nil && !isRestoringDetailFocus && selected?.column == highlightedColumn ? selected : nil
         let highlighted = focused.flatMap { GuideCursorMotion.program($0, in: guide.services) }
         let gridCells = columnsInRange.map { column in
-            (column: column, cells: cells(in: column, rows: rows, highlighted: highlighted))
+            (column: column, cells: cells(in: column, rows: rows, range: range, highlighted: highlighted))
         }
-        let nowY = nowOffset(now: now)
-        let ruler = timeColumn(now: now, nowY: nowY, rows: rows)
+        let nowY = nowOffset(now: now, range: range)
+        let ruler = timeColumn(now: now, nowY: nowY, rows: rows, range: range, days: days)
         return GuideGridScroll(scroll: scroll) { position in
             let x = timeWidth - position.x
             return ZStack(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
-                    columns(gridCells, height: size.height, nowY: nowY, scrollY: position.y)
+                    columns(gridCells, height: size.height, nowY: nowY, scrollY: position.y, range: range, days: days)
                         .offset(x: x)
                         .transaction { $0.animation = nil }
                     if let nowY {
@@ -391,8 +396,10 @@ private struct TVGuideBoard: View {
 
     /// 列ごとのフォーカスの的 (見た目は出さない)。格子を 1 つの的にすると tvOS からは隣の列が
     /// 見えず、左を押すと格子の外 (サイドバー) へ焦点が抜ける。的を列ごとに置けば格子の中で移る。
-    /// Button をやめた (tvOS 26/27 では Button に focusEffectDisabled を付けても格子を囲む縁が
-    /// 消えないため) ので、押せることと決定の動きはここで持つ。強調はマス側で描く
+    /// 決定は Button で受ける (`.onTapGesture` では 1 回目の決定が届かないことがあった、#20)。
+    /// tvOS 26/27 では標準の style の Button に `.focusEffectDisabled()` を付けても格子を囲む縁が
+    /// 消えなかった (#7) ので、label をそのまま返す `FocusTargetButtonStyle` を当てる
+    /// (実機で縁が出ないことを確認済み)。強調はマス側で描く
     private func focusTargets(
         _ columns: [(column: Int, usable: Bool, label: String)], size: CGSize, now: Date, scrollX: Double
     ) -> some View {
@@ -400,20 +407,25 @@ private struct TVGuideBoard: View {
         return ZStack(alignment: .topLeading) {
             ForEach(columns, id: \.column) { column, usable, label in
                 if let range = GuideLayout.tvColumnFocusRange(column, scrollX: scrollX, visibleWidth: visibleWidth) {
-                    Color.clear
-                        .frame(width: range.upperBound - range.lowerBound, height: size.height)
-                        .contentShape(Rectangle())
+                    // 番組の無い列は決定しても開くものが無い。番組の有無で的を付け分けると、ビューが
+                    // 作り直されて焦点が落ちるので、いつも置いて action の中で返す
+                    Button {
+                        guard usable else { return }
+                        open(column: column, now: now)
+                    } label: {
+                        Color.clear
+                            .frame(width: range.upperBound - range.lowerBound, height: size.height)
+                            .contentShape(Rectangle())
+                    }
+                        .buttonStyle(FocusTargetButtonStyle())
                         // 読み直しで番組が消えても、repairFocus が焦点を移すまで現在の的を保つ。
-                        .focusable(usable || focus == .column(column))
+                        // Button は `.focusable(false)` では焦点から外せないので、焦点に乗れるかは disabled で決める
+                        .disabled(!(usable || focus == .column(column)))
                         .focusEffectDisabled()
                         .focused($focus, equals: .column(column))
                         .onMoveCommand { move($0) }
-                        .modifier(FocusTap(enabled: usable) { open(column: column, now: now) })
                         // 列は、その列で選んでいる番組を読み上げる。
-                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(label)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { open(column: column, now: now) }
                         .accessibilityHidden(!usable)
                         .offset(x: timeWidth + range.lowerBound)
                         // 座標は補間済みの scrollX から求めている。
@@ -427,7 +439,7 @@ private struct TVGuideBoard: View {
     /// マス・過ぎた所の黒・放送日の境目の線。見えている範囲と前後だけを作る
     private func columns(
         _ gridCells: [(column: Int, cells: [Cell])], height: Double,
-        nowY: Double?, scrollY: Double
+        nowY: Double?, scrollY: Double, range: TimeRange, days: [Date]
     ) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(gridCells, id: \.column) { column, cells in
@@ -447,15 +459,15 @@ private struct TVGuideBoard: View {
                 }
             }
             // 起点より後の 4:00 に、時刻の列の日付見出しと同じ位置で線を引く。
-            ForEach(model.tvDays, id: \.self) { day in
+            ForEach(days, id: \.self) { day in
                 let start = GuideLayout.broadcastRange(for: day).from
-                if start > Int64(from) {
+                if start > Int64(range.from) {
                     Rectangle()
                         .fill(.secondary.opacity(0.35))
                         .frame(width: contentWidth, height: 1)
                         .offset(y: GuideLayout.offset(
                             of: Double(start),
-                            from: from,
+                            from: range.from,
                             pointsPerMinute: GuideLayout.tvPointsPerMinute
                         ) - scrollY)
                         .allowsHitTesting(false)
@@ -471,16 +483,16 @@ private struct TVGuideBoard: View {
                     .allowsHitTesting(false)
             }
         }
-        .frame(width: contentWidth, height: totalHeight, alignment: .topLeading)
+        .frame(width: contentWidth, height: totalHeight(range), alignment: .topLeading)
     }
 
     /// 時刻の列。時の数字と、日の境目 (4:00) には日付の見出し、いまの線の左には分 (TV-Guide の画面案)。
     /// 地の色で塗って切り取る (横に送ったマスがここへ潜り込まないように)
-    private func timeColumn(now: Date, nowY: Double?, rows: ClosedRange<Double>) -> some View {
+    private func timeColumn(now: Date, nowY: Double?, rows: ClosedRange<Double>, range: TimeRange, days: [Date]) -> some View {
         let ppm = GuideLayout.tvPointsPerMinute
         let hourMillis = 3_600_000.0
-        let endHour = Int(((to - from) / hourMillis).rounded())
-        let headings = Dictionary(uniqueKeysWithValues: model.tvDays.map {
+        let endHour = Int(((range.to - range.from) / hourMillis).rounded())
+        let headings = Dictionary(uniqueKeysWithValues: days.map {
             (GuideLayout.broadcastRange(for: $0).from, GuideLayout.dayHeading(for: $0))
         })
         // 時刻の目盛りもマスと同じ範囲を作り、送りの途中で欠けないようにする。
@@ -490,8 +502,8 @@ private struct TVGuideBoard: View {
         return ZStack(alignment: .topLeading) {
             if lastHour >= firstHour {
                 ForEach(firstHour...lastHour, id: \.self) { hour in
-                    let time = Int64(from + Double(hour) * hourMillis)
-                    let y = GuideLayout.offset(of: Double(time), from: from, pointsPerMinute: ppm)
+                    let time = Int64(range.from + Double(hour) * hourMillis)
+                    let y = GuideLayout.offset(of: Double(time), from: range.from, pointsPerMinute: ppm)
                     if let heading = headings[time] {
                         Text(heading)
                             .font(.caption.bold())
@@ -520,17 +532,17 @@ private struct TVGuideBoard: View {
                     .offset(y: nowY - 14)
             }
         }
-        .frame(width: timeWidth, height: totalHeight, alignment: .topLeading)
+        .frame(width: timeWidth, height: totalHeight(range), alignment: .topLeading)
         .background(.background)
         .clipped()
     }
 
-    private func nowOffset(now: Date) -> Double? {
+    private func nowOffset(now: Date, range: TimeRange) -> Double? {
         let time = now.timeIntervalSince1970 * 1000
         return GuideLayout.nowOffset(
             now: time,
-            rangeStart: from,
-            rangeEnd: to,
+            rangeStart: range.from,
+            rangeEnd: range.to,
             pointsPerMinute: GuideLayout.tvPointsPerMinute
         )
     }
@@ -619,15 +631,15 @@ private struct TVGuideBoard: View {
     }
 
     private func cells(
-        in column: Int, rows: ClosedRange<Double>, highlighted: (column: Int, program: GuideProgram)?
+        in column: Int, rows: ClosedRange<Double>, range: TimeRange, highlighted: (column: Int, program: GuideProgram)?
     ) -> [Cell] {
         let service = guide.services[column]
         return service.programs.compactMap { program in
             guard let frame = GuideLayout.frame(
                 start: Double(program.startAt),
                 end: Double(program.endAt),
-                rangeStart: from,
-                rangeEnd: to,
+                rangeStart: range.from,
+                rangeEnd: range.to,
                 pointsPerMinute: GuideLayout.tvPointsPerMinute
             ),
                 frame.top <= rows.upperBound,
@@ -783,7 +795,7 @@ private struct TVGuideBoard: View {
         return (cursor, GuideProgramItem(service: guide.services[c], program: program))
     }
 
-    /// 決定。焦点の列 (タップした列) の番組を開く
+    /// 決定。決定を受けた列の番組を開く
     private func open(column: Int, now: Date) {
         guard !isDetailCoverActive, let selection = selection(column: column, now: now) else { return }
         cursor = selection.cursor
@@ -934,7 +946,7 @@ private struct TVGuideBoard: View {
             visibleWidth: max(Double(viewport.width) - timeWidth, 1),
             columnCount: guide.services.count
         )
-        let y = nowOffset(now: now).map {
+        let y = nowOffset(now: now, range: (from: from, to: to)).map {
             GuideLayout.initialScrollOffset(nowOffset: $0, viewportHeight: Double(viewport.height))
         } ?? 0
         let target = CGPoint(x: x, y: clampY(y))
@@ -972,19 +984,10 @@ private struct GuideGridScroll<Content: View>: View, Animatable {
     }
 }
 
-/// 決定の当たり。番組の無い列は何もしない (決定しても開くものが無い)。
-/// 再生の面と同じく `.onTapGesture` で受ける (実機の決定で動いている書き方)。
-/// 当たりを条件で付け分けると、番組の有無が変わったときに的のビューが作り直されて
-/// 焦点が落ちるので、いつも付け、空列は中で返す
-private struct FocusTap: ViewModifier {
-    let enabled: Bool
-    let action: () -> Void
-
-    func body(content: Content) -> some View {
-        content.onTapGesture {
-            guard enabled else { return }
-            action()
-        }
+/// 列の的の Button。label をそのまま返し、押した見た目を描かない。焦点効果は呼び出し側の `.focusEffectDisabled()` で切る
+private struct FocusTargetButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
 
