@@ -11,11 +11,15 @@ import Testing
         #expect(lines.contains { $0.contains("[test] info diagnostic \(marker)") })
     }
 
-    @Test func readsNoticeLinesOfThisProcess() {
+    @Test func readsNoticeLinesOfThisProcess() async {
         let marker = UUID().uuidString
         Logger(subsystem: DiagnosticLog.subsystem, category: "test").notice("diagnostic \(marker, privacy: .public)")
-        let lines = DiagnosticLog.lines()
-        #expect(lines.contains { $0.contains("[test] notice diagnostic \(marker)") })
+        var found = false
+        for _ in 0..<80 where !found {
+            found = DiagnosticLog.lines().contains { $0.contains("[test] notice diagnostic \(marker)") }
+            if !found { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(found)
     }
 
     @Test func redactsTokensInQueriesAndHeaders() {

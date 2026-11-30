@@ -301,7 +301,7 @@ final class PlaybackSession {
     }
 
     func close() {
-        Self.logger.notice("live close")
+        if !closed { Self.logger.notice("live close") }
         closed = true
         cancelTrial()
         generation += 1
@@ -328,7 +328,7 @@ final class PlaybackSession {
     func setBackground(_ background: Bool) {
         guard inBackground != background else { return }
         inBackground = background
-        Self.logger.notice("live \(background ? "enter background" : "enter foreground", privacy: .public) pip=\(self.pictureInPictureActive, privacy: .public)")
+        Self.logger.notice("live \(background ? "enter background" : "enter foreground", privacy: .public) pipActive=\(self.pictureInPictureActive, privacy: .public)")
         videoEpoch += 1
         applyVideoState()
         UIApplication.shared.isIdleTimerDisabled = !background && phase == .playing
@@ -762,6 +762,7 @@ final class PlaybackSession {
         if failure.status == 401 {
             switch failure.errorCode {
             case "invalid_token":
+                Self.logger.notice("live invalid token: restart without it")
                 onInvalidToken(baseURL)
                 token = nil
                 startStream(resetPolicy: false)
@@ -781,8 +782,8 @@ final class PlaybackSession {
 
     private func handlePolicy(_ event: LiveEvent, at now: Date) {
         let actions = policy.handle(event, at: now)
-        // 応答・最初のコマの待ち直しまで残すと多いので、繋ぎ直しや止めにつながったときだけ残す (#40)
-        if actions.contains(where: { $0 != .resetWait }) {
+        // 応答と最初のコマは繋ぐたびに出て多いので残さない (#40)
+        if event != .response, event != .firstFrame {
             Self.logger.notice("live \(String(describing: event), privacy: .public) -> \(String(describing: actions), privacy: .public)")
         }
         for action in actions {
