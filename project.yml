@@ -33,7 +33,7 @@ targets:
         "TARGETED_DEVICE_FAMILY[sdk=iphone*]": "1,2"
         "TARGETED_DEVICE_FAMILY[sdk=*tv*]": "3"
         PRODUCT_BUNDLE_IDENTIFIER: com.ayushio.milu
-        MARKETING_VERSION: "0.2.0"
+        MARKETING_VERSION: "0.2.1"
         CURRENT_PROJECT_VERSION: "2"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: YES
