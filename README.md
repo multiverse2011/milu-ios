@@ -1,10 +1,9 @@
 # Milu
 
-録画サーバー denpa の iPhone・iPad・Apple TV 向けクライアントです。番組表・ライブ・録画の視聴・予約・検索ができます。サーバーがなくても、接続画面の「デモで試す」から全画面を試せます。
+録画サーバー denpa の iPhone・iPad・Apple TV 向けクライアント
 
 [![Download on the App Store](docs/media/app-store-en.svg)](https://apps.apple.com/jp/app/milu/id6837756585?l=en-US)
 
-## 画面紹介
 
 | 画面 | iOS（iPad） | tvOS |
 | --- | --- | --- |
