@@ -62,6 +62,13 @@ struct TVConnectView: View {
                 .controlSize(.large)
                 .disabled(model.isConnecting)
                 .padding(.top, 8)
+
+                Button("デモで試す") {
+                    model.startDemo()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(model.isConnecting)
             }
             .frame(width: 1000)
             .frame(maxHeight: .infinity, alignment: .top)
