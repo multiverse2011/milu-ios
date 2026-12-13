@@ -832,6 +832,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
 
     /// いまの再生位置 (報告と同じ物差し)。始まる前は nil。media の列で読む
     var playbackPosition: Double? { started ? position(clock: clockSeconds) : nil }
+    /// 受け取り終えた映像の終わり (報告と同じ物差し)。始まる前は nil。media の列で読む
+    var receivedPosition: Double? { started ? position(clock: lastVideoEnd) : nil }
 
     private func position(clock current: Double) -> Double {
         if live {

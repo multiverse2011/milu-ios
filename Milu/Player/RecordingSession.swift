@@ -1123,9 +1123,15 @@ final class RecordingSession {
             }
             guard !Task.isCancelled, let self, !self.closed, self.generation == scheduled else { return }
             self.connectionTask = nil
-            // 報告の position は最大 0.5 秒古いので、開く瞬間のレンダラの時計を読む
-            let now = self.renderer.flatMap { renderer in MediaQueue.media.sync { renderer.playbackPosition } } ?? self.position
-            self.openStream(from: max(from, min(now, received)), keepsReceivedEnd: true)
+            // 報告の position と buffered は最大 0.5 秒古いので、開く瞬間のレンダラの時計と受け取り終えた所を読む
+            let latest = self.renderer.map { renderer in
+                MediaQueue.media.sync { (renderer.playbackPosition, renderer.receivedPosition) }
+            }
+            let now = latest?.0 ?? self.position
+            let target = max(from, min(now, latest?.1 ?? received))
+            // 開き直した接続が最初のコマの前にまた切れても、ここより前へ戻らないように
+            self.position = target
+            self.openStream(from: target, keepsReceivedEnd: true)
         }
         overlayTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))

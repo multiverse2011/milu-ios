@@ -473,6 +473,44 @@ import Testing
             \(abs(from - receivedEnd) < 0.01 ? " (受け取り終えた所で止められた。fixture を使い切るほどテストが詰まった)" : "")
             """
         )
+
+        // 開き直した接続が最初のコマの前にまた切れても、1 回目に開いた位置より前へは戻らない
+        let reopened = session.generation
+        session.handleFailure(StreamFailure(status: nil, message: "切れました", errorCode: nil))
+        await waitUntil { session.generation != reopened }
+        let again = try #require(params(session.currentStreamURL)["from"].flatMap(Double.init))
+        #expect(again >= from, "1 回目 from=\(from) 2 回目 from=\(again)")
+        await session.close()
+    }
+
+    /// 最後の報告のあとにまとめて届いた分も、受け取り終えた所に数える。報告の値で止めると、先読みが残っていても戻る
+    @Test func networkReopenCountsDataReceivedAfterTheLastReport() async throws {
+        let (session, loaders, app, _) = try makeRungSession(kind: .recording)
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        let current = loaders.last
+        injectResponse(into: current)
+        // 約 3 秒の fixture の前半 (1 秒より長い) だけ先に渡して再生を始める
+        let fixture = try streamFixture()
+        let half = fixture.count * 55 / 100
+        injectData(fixture.prefix(half), into: current)
+        await waitUntil { session.phase == .playing }
+        // 始まったときの報告は前半を渡している途中のものなので、次の報告で前半の終わりを読む
+        let started = session.position
+        await waitUntil { session.position != started }
+        let firstEnd = session.position + session.rendererState.buffered
+        // 前半の残りが 0.5 秒を切るまで鳴らす
+        await waitUntil { session.position > firstEnd - 0.5 }
+        // 残りがまとめて届いた直後 (まだ報告されていない) に切れる
+        let generation = session.generation
+        // 報告から分かる受け取り終えた所。まとめて届いた残りはまだ数えられていない
+        let reportedEnd = session.position + session.rendererState.buffered
+        injectData(fixture.suffix(from: half), into: current)
+        session.handleFailure(StreamFailure(status: nil, message: "切れました", errorCode: nil))
+        await waitUntil { session.generation != generation }
+        let from = try #require(params(session.currentStreamURL)["from"].flatMap(Double.init))
+        // 1 秒待つ間に、時計は報告の受け取り終えた所を越えて後半の中にいる
+        #expect(from > reportedEnd + 0.1, "from=\(from) 報告の受け取り終えた所=\(reportedEnd) 前半の終わり=\(firstEnd)")
         await session.close()
     }
 
