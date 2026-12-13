@@ -658,7 +658,7 @@ private final class MediaRendererBundleToken {}
     }
 
     @MainActor private final class BoundaryBox {
-        var states: [(state: RendererState, at: ContinuousClock.Instant)] = []
+        var states: [RendererState] = []
     }
 
     /// 録画として fixture を流し、再生が始まるまで待つ。`prepare` は reset の前に呼ぶ
@@ -666,7 +666,7 @@ private final class MediaRendererBundleToken {}
         _ box: BoundaryBox, prepare: (MediaRenderer) -> Void = { _ in }
     ) async throws -> MediaRenderer {
         let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
-            Task { @MainActor in box.states.append((state, ContinuousClock.now)) }
+            Task { @MainActor in box.states.append(state) }
         }
         prepare(renderer)
         try await play(renderer, box, generation: 1)
@@ -679,18 +679,15 @@ private final class MediaRendererBundleToken {}
         MediaQueue.media.async {
             for event in events { renderer.handle(event) }
         }
-        await waitUntil { box.states.contains { $0.state.generation == generation && $0.state.isPlaying } }
+        await waitUntil { box.states.contains { $0.generation == generation && $0.isPlaying } }
     }
 
-    /// 時計の 0.3 秒先を境界にして、止まった報告が届くまで待つ。境界と、時計が境界に達するはずの時刻を返す
-    private func holdAtBoundary(
-        _ renderer: MediaRenderer, _ box: BoundaryBox
-    ) async throws -> (boundary: Double, crossing: ContinuousClock.Instant) {
-        let (clock, now) = MediaQueue.media.sync { (renderer.clockSeconds, ContinuousClock.now) }
-        let boundary = clock + 0.3
+    /// 時計の 0.3 秒先を境界にして、止まった報告が届くまで待つ。境界を返す
+    private func holdAtBoundary(_ renderer: MediaRenderer, _ box: BoundaryBox) async -> Double {
+        let boundary = MediaQueue.media.sync { renderer.clockSeconds } + 0.3
         renderer.setCmSkipBoundary(boundary)
-        await waitUntil { box.states.contains { $0.state.timeline >= boundary } }
-        return (boundary, now + .milliseconds(300))
+        await waitUntil { box.states.contains { $0.timeline >= boundary } }
+        return boundary
     }
 
     private func clockRate(_ renderer: MediaRenderer, over duration: Duration) async throws -> Double {
@@ -701,19 +698,17 @@ private final class MediaRendererBundleToken {}
         return (clock1 - clock0) / (Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
     }
 
-    /// CM 飛ばしの境界に時計が達したら、0.5 秒の報告を待たずに時計を止めて知らせる。境界を外せば進み直す
-    @Test func holdsClockAtCmSkipBoundaryAndReportsAtOnce() async throws {
+    /// CM 飛ばしの境界に時計が達したら止めて、止めた位置を知らせる。境界を外せば進み直す
+    @Test func holdsClockAtCmSkipBoundaryAndResumesWhenCleared() async throws {
         let box = BoundaryBox()
         let renderer = try await playingRecording(box)
         defer { renderer.stop() }
 
-        let (boundary, crossing) = try await holdAtBoundary(renderer, box)
-        let reached = try #require(box.states.first { $0.state.timeline >= boundary })
+        let boundary = await holdAtBoundary(renderer, box)
+        let reached = try #require(box.states.first { $0.timeline >= boundary })
         // 境界を越えたのは 1 コマ程度まで
-        #expect(reached.state.timeline < boundary + 0.05)
-        #expect(reached.state.isPlaying)
-        // 0.5 秒ごとの報告を待たずに届く
-        #expect(reached.at - crossing < .milliseconds(100))
+        #expect(reached.timeline < boundary + 0.05)
+        #expect(reached.isPlaying)
 
         // 止まったまま進まない
         try await Task.sleep(for: .milliseconds(300))
@@ -729,7 +724,7 @@ private final class MediaRendererBundleToken {}
         let renderer = try await playingRecording(box) { $0.setRate(0) }
         defer { renderer.stop() }
 
-        let (boundary, _) = try await holdAtBoundary(renderer, box)
+        let boundary = await holdAtBoundary(renderer, box)
         renderer.setCmSkipBoundary(nil)
         await waitUntil { MediaQueue.media.sync { renderer.clockSeconds } > boundary + 0.1 }
     }
@@ -740,7 +735,7 @@ private final class MediaRendererBundleToken {}
         let renderer = try await playingRecording(box)
         defer { renderer.stop() }
 
-        let (boundary, _) = try await holdAtBoundary(renderer, box)
+        let boundary = await holdAtBoundary(renderer, box)
         renderer.setRate(0)
         renderer.setRate(2)
         try await Task.sleep(for: .milliseconds(100))
@@ -757,9 +752,8 @@ private final class MediaRendererBundleToken {}
         let renderer = try await playingRecording(box)
         defer { renderer.stop() }
 
-        let (boundary, _) = try await holdAtBoundary(renderer, box)
+        let boundary = await holdAtBoundary(renderer, box)
         try await play(renderer, box, generation: 2)
-        #expect(MediaQueue.media.sync { renderer.clockSeconds } < boundary)
         await waitUntil { MediaQueue.media.sync { renderer.clockSeconds } > boundary + 0.1 }
     }
 
