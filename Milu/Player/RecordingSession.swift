@@ -1123,7 +1123,9 @@ final class RecordingSession {
             }
             guard !Task.isCancelled, let self, !self.closed, self.generation == scheduled else { return }
             self.connectionTask = nil
-            self.openStream(from: max(from, min(self.position, received)), keepsReceivedEnd: true)
+            // 報告の position は最大 0.5 秒古いので、開く瞬間のレンダラの時計を読む
+            let now = self.renderer.flatMap { renderer in MediaQueue.media.sync { renderer.playbackPosition } } ?? self.position
+            self.openStream(from: max(from, min(now, received)), keepsReceivedEnd: true)
         }
         overlayTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))

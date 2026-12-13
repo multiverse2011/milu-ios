@@ -401,12 +401,6 @@ import Testing
         await session.close()
     }
 
-    private func streamFrom(_ session: RecordingSession) -> String? {
-        session.currentStreamURL
-            .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }?
-            .first { $0.name == "from" }?.value
-    }
-
     /// 通信が切れて待つ間も先読みを鳴らし続けるので、開き直しは待ったあとの位置から。予約した位置へ戻すと音が戻る
     @Test func networkReopenStartsFromThePositionReachedWhileWaiting() async throws {
         let (session, app) = try await plainRecordingSession()
@@ -418,7 +412,7 @@ import Testing
         // 1 秒待つ間に、手元の先読みで 20.8 秒まで進んだ
         report(20.8, to: session, buffered: 24.2)
         await waitUntil { session.generation != generation }
-        #expect(streamFrom(session) == "20.800")
+        #expect(params(session.currentStreamURL)["from"] == "20.800")
         await session.close()
     }
 
@@ -431,7 +425,32 @@ import Testing
         session.handleFailure(StreamFailure(status: nil, message: "切れました", errorCode: nil))
         report(21, to: session, buffered: 0)
         await waitUntil { session.generation != generation }
-        #expect(streamFrom(session) == "20.500")
+        #expect(params(session.currentStreamURL)["from"] == "20.500")
+        await session.close()
+    }
+
+    /// 位置の報告は 0.5 秒おきなので、開き直すときはレンダラの時計を読む。報告の値から開くと、その遅れのぶん音が戻る
+    @Test func networkReopenStartsFromTheRendererClockAheadOfTheLastReport() async throws {
+        let (session, loaders, app, _) = try makeRungSession(kind: .recording)
+        defer { withExtendedLifetime(app) {} }
+        await session.start()
+        let current = loaders.last
+        injectResponse(into: current)
+        injectData(try streamFixture(), into: current)
+        await waitUntil { session.phase == .playing }
+        // 報告を受けた直後から 0.25 秒ずらして切る。1 秒後の開き直しは、最後の報告より時計が先にある所に来る
+        let first = session.position
+        await waitUntil { session.position != first }
+        try await Task.sleep(for: .milliseconds(250))
+        let generation = session.generation
+        session.handleFailure(StreamFailure(status: nil, message: "切れました", errorCode: nil))
+        var reported = session.position
+        await waitUntil {
+            if session.generation == generation { reported = session.position }
+            return session.generation != generation
+        }
+        let from = try #require(params(session.currentStreamURL)["from"].flatMap(Double.init))
+        #expect(from >= reported + 0.1, "from=\(from) reported=\(reported)")
         await session.close()
     }
 
