@@ -401,6 +401,40 @@ import Testing
         await session.close()
     }
 
+    private func streamFrom(_ session: RecordingSession) -> String? {
+        session.currentStreamURL
+            .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }?
+            .first { $0.name == "from" }?.value
+    }
+
+    /// 通信が切れて待つ間も先読みを鳴らし続けるので、開き直しは待ったあとの位置から。予約した位置へ戻すと音が戻る
+    @Test func networkReopenStartsFromThePositionReachedWhileWaiting() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        let generation = session.generation
+        report(20, to: session, buffered: 25)
+        session.handleFailure(StreamFailure(status: nil, message: "切れました", errorCode: nil))
+        #expect(session.phase == .reconnecting)
+        // 1 秒待つ間に、手元の先読みで 20.8 秒まで進んだ
+        report(20.8, to: session, buffered: 24.2)
+        await waitUntil { session.generation != generation }
+        #expect(streamFrom(session) == "20.800")
+        await session.close()
+    }
+
+    /// 待つ間に受け取り終えた所を越えて時計が進んでも、そこを飛ばさない
+    @Test func networkReopenDoesNotSkipPastWhatWasReceived() async throws {
+        let (session, app) = try await plainRecordingSession()
+        defer { withExtendedLifetime(app) {} }
+        let generation = session.generation
+        report(20, to: session, buffered: 0.5)
+        session.handleFailure(StreamFailure(status: nil, message: "切れました", errorCode: nil))
+        report(21, to: session, buffered: 0)
+        await waitUntil { session.generation != generation }
+        #expect(streamFrom(session) == "20.500")
+        await session.close()
+    }
+
     @Test func streamClosedWithTheTailBufferedPlaysToTheEndWithoutReopening() async throws {
         let (session, app) = try await plainRecordingSession()
         defer { withExtendedLifetime(app) {} }

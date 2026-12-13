@@ -1113,6 +1113,8 @@ final class RecordingSession {
         showReconnect = false
         phase = .reconnecting
         let scheduled = generation
+        // 待つ間もレンダラは先読みを鳴らし続ける。開くときは進んだ位置から (受け取り終えた所は越えない)
+        let received = receivedThrough ?? from
         connectionTask = Task { [weak self] in
             if seconds > 0 {
                 try? await Task.sleep(for: .seconds(seconds))
@@ -1121,7 +1123,7 @@ final class RecordingSession {
             }
             guard !Task.isCancelled, let self, !self.closed, self.generation == scheduled else { return }
             self.connectionTask = nil
-            self.openStream(from: from, keepsReceivedEnd: true)
+            self.openStream(from: max(from, min(self.position, received)), keepsReceivedEnd: true)
         }
         overlayTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
