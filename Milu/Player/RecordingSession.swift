@@ -1310,6 +1310,15 @@ final class RecordingSession {
             seek(to: destination, skippingCommercial: true)
             return
         }
+        // 0.5 秒ごとの報告を待つと CM が流れるので、CM の始まりでレンダラに時計を止めさせ、止めた位置の報告で上の分岐が飛ばす。
+        // 飛ばす報告で境界を渡し直すと、開き直す前に止めた時計が一瞬動き出すので、飛ばしより後に置く
+        renderer?.setCmSkipBoundary(
+            !isChase && cmSkipEnabled
+                ? PlaybackRules.cmSkipBoundary(
+                    chapters: chapters, position: position, lastSkippedEnd: lastCmSkipDestination, duration: duration
+                )
+                : nil
+        )
 
         if isPlaying, now.timeIntervalSince(lastResumeSent) >= 15 {
             lastResumeSent = now

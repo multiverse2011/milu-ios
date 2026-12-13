@@ -657,6 +657,41 @@ private final class MediaRendererBundleToken {}
         }
     }
 
+    /// CM 飛ばしの境界に時計が達したら、0.5 秒の報告を待たずに時計を止めて知らせる。境界を外せば進み直す
+    @Test func holdsClockAtCmSkipBoundaryAndReportsAtOnce() async throws {
+        @MainActor final class Box {
+            var states: [RendererState] = []
+        }
+        let data = try fixture("live-h264")
+        let events = FMP4Demuxer().feed(data)
+
+        let box = Box()
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        defer { renderer.stop() }
+        renderer.reset(live: false, from: 0, ruler: true, generation: 1)
+        MediaQueue.media.async {
+            for event in events { renderer.handle(event) }
+        }
+        await waitUntil { box.states.last?.isPlaying == true }
+
+        let boundary = MediaQueue.media.sync { renderer.clockSeconds } + 0.3
+        renderer.setCmSkipBoundary(boundary)
+        await waitUntil { box.states.contains { $0.timeline >= boundary } }
+        let reached = try #require(box.states.first { $0.timeline >= boundary })
+        // 境界を越えたのは 1 コマ程度まで
+        #expect(reached.timeline < boundary + 0.05)
+        #expect(reached.isPlaying)
+
+        // 止まったまま進まない
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(MediaQueue.media.sync { renderer.clockSeconds } < boundary + 0.05)
+
+        renderer.setCmSkipBoundary(nil)
+        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds } > boundary + 0.1 }
+    }
+
     /// 開き直すと前のコマを捨て、新しい位置から映し始める
     @Test func resetFlushesAndStartsPresentingFromNewPosition() async throws {
         @MainActor final class Box {

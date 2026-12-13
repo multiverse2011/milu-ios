@@ -82,6 +82,10 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var lastReport = Date.distantPast
     private var stopped = false
+    private var cmSkipBoundary: Double?
+    private var heldAtCmSkipBoundary = false
+    /// 境界で止めた時計を戻すときの速さ (セッションが最後に頼んだ速さ)
+    private var requestedRate: Float = 1
     /// 裏に回っている間は `false` にし、映像の層へ標本を渡さず音だけ進める (#32)
     private var videoEnabled = true
     private var videoEpoch = 0
@@ -224,6 +228,9 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             audioSkipBefore = nil
             started = false
             paused = false
+            // 開き直しで時計が飛ぶので、前の位置で決めた境界は捨てる (セッションが次の報告で渡し直す)
+            cmSkipBoundary = nil
+            heldAtCmSkipBoundary = false
             drainingRecordingEnd = false
             audioFailed = false
             videoFailed = false
@@ -270,6 +277,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             awaitingKeyframe = false
             started = false
             paused = true
+            heldAtCmSkipBoundary = false
             if collectsPlaybackStats { reportPlaybackStats() }
             streamLoader = nil
         }
@@ -306,6 +314,27 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         }
     }
 
+    /// CM 飛ばしの境界 (時計の秒)。時計が達したら止めてすぐ知らせ、CM を流さずにセッションの飛ばしを待つ。
+    /// 境界を変えたり外したりすると、止めていた時計を戻す (飛ばさないと決めたときに止まったままにしない)
+    func setCmSkipBoundary(_ boundary: Double?) {
+        MediaQueue.media.async { [self] in
+            guard cmSkipBoundary != boundary else { return }
+            cmSkipBoundary = boundary
+            guard heldAtCmSkipBoundary else { return }
+            heldAtCmSkipBoundary = false
+            if started, !stopped { setClockRate(requestedRate, time: synchronizer.currentTime()) }
+        }
+    }
+
+    private func holdAtCmSkipBoundary() {
+        guard let cmSkipBoundary, !heldAtCmSkipBoundary, started, !stopped, synchronizer.rate > 0 else { return }
+        let now = synchronizer.currentTime()
+        guard now.seconds >= cmSkipBoundary else { return }
+        heldAtCmSkipBoundary = true
+        setClockRate(0, time: now)
+        report(force: true)
+    }
+
     /// 再生の速さ (録画の一時停止・倍速)。1 で等速
     func setRate(_ rate: Double) {
         MediaQueue.media.async { [self] in
@@ -313,6 +342,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             if rate > 0, ownsAudioSession {
                 AudioSessionOwner.shared.ensureActive()
             }
+            requestedRate = Float(rate)
+            guard !heldAtCmSkipBoundary else { return }
             setClockRate(Float(rate), time: synchronizer.currentTime())
         }
     }
@@ -719,7 +750,10 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         self.timer = timer
         let pumpTimer = DispatchSource.makeTimerSource(queue: MediaQueue.media)
         pumpTimer.schedule(deadline: .now(), repeating: .milliseconds(20))
-        pumpTimer.setEventHandler { [weak self] in self?.pump() }
+        pumpTimer.setEventHandler { [weak self] in
+            self?.holdAtCmSkipBoundary()
+            self?.pump()
+        }
         pumpTimer.resume()
         self.pumpTimer = pumpTimer
     }
