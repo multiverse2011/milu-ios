@@ -1128,7 +1128,7 @@ final class RecordingSession {
                 MediaQueue.media.sync { (renderer.playbackPosition, renderer.receivedPosition) }
             }
             let now = latest?.0 ?? self.position
-            let target = max(from, min(now, latest?.1 ?? received))
+            let target = max(from, min(now, max(received, latest?.1 ?? received)))
             // 開き直した接続が最初のコマの前にまた切れても、ここより前へ戻らないように
             self.position = target
             self.openStream(from: target, keepsReceivedEnd: true)
