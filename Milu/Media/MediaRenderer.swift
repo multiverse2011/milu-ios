@@ -84,7 +84,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
     private var stopped = false
     private var cmSkipBoundary: Double?
     private var heldAtCmSkipBoundary = false
-    /// 境界で止めた時計を戻すときの速さ (セッションが最後に頼んだ速さ)
+    /// 境界で止めた時計を戻すときの速さ (止めた瞬間の速さ。止めている間に setRate が来たらその速さ)
     private var requestedRate: Float = 1
     /// 裏に回っている間は `false` にし、映像の層へ標本を渡さず音だけ進める (#32)
     private var videoEnabled = true
@@ -331,6 +331,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         let now = synchronizer.currentTime()
         guard now.seconds >= cmSkipBoundary else { return }
         heldAtCmSkipBoundary = true
+        // setRate を通らずに速さが変わる経路 (startIfReady など) があるので、戻す速さは止める瞬間の実際の速さにする
+        requestedRate = synchronizer.rate
         setClockRate(0, time: now)
         report(force: true)
     }
