@@ -1312,7 +1312,8 @@ final class RecordingSession {
             return
         }
 
-        let cmSkipPosition = PlaybackRules.cmSkipPosition(position)
+        // レンダラが CM の始まりの手前で時計を止めたら、止めた境界 (CM の始まり) の位置で飛ばす
+        let cmSkipPosition = state.cmSkipHeldAt ?? position
         if !isChase, isPlaying, state.isPlaying, cmSkipEnabled,
            let destination = PlaybackRules.cmSkipDestination(
                chapters: chapters, position: cmSkipPosition, lastSkippedEnd: lastCmSkipDestination
