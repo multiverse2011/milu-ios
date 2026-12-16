@@ -2,7 +2,7 @@
 
 録画サーバー denpa の iPhone・iPad・Apple TV 向けクライアント
 
-[![Download on the App Store](docs/media/app-store-en.svg)](https://apps.apple.com/jp/app/milu/id6837756585?l=en-US)
+[![Download on the App Store](docs/media/app-store-en.svg)](https://apps.apple.com/jp/app/milu/id6837756585)
 
 
 | 画面 | iOS（iPad） | tvOS |
