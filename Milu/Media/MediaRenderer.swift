@@ -30,6 +30,8 @@ nonisolated struct RendererState: Sendable {
     var playbackStats: PlaybackStats?
     /// 表示の開始・終了やライブの一時停止で、再生の状態を動かさず統計だけ届ける。
     var playbackStatsOnly = false
+    /// CM 飛ばしの境界の手前で時計を止めている。止めた境界 (時計の秒)。セッションはこの位置で飛ばす
+    var cmSkipHeldAt: Double?
 }
 
 /// `AVSampleBufferRenderSynchronizer` に映像と音声のレンダラを付け、標本を渡す (3.2・D11)。
@@ -320,21 +322,35 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         MediaQueue.media.async { [self] in
             guard cmSkipBoundary != boundary else { return }
             cmSkipBoundary = boundary
-            guard heldAtCmSkipBoundary else { return }
-            heldAtCmSkipBoundary = false
-            if started, !stopped { setClockRate(requestedRate, time: synchronizer.currentTime()) }
+            if heldAtCmSkipBoundary {
+                heldAtCmSkipBoundary = false
+                if started, !stopped { setClockRate(requestedRate, time: synchronizer.currentTime()) }
+            }
+            holdAtCmSkipBoundary()
         }
     }
 
+    /// 時計が境界のこの実時間ぶん手前に来たら止める。境界で止めると見張り (20ms ごと) の遅れで CM の最初のコマが出て、
+    /// 開き直しの間ずっと映る。速さを掛けて見るので、2 倍速でも次の見張りまでに境界を越えない
+    private static let cmSkipLookahead = 0.05
+
     private func holdAtCmSkipBoundary() {
-        guard let cmSkipBoundary, !heldAtCmSkipBoundary, started, !stopped, synchronizer.rate > 0 else { return }
-        let now = synchronizer.currentTime()
-        guard now.seconds >= cmSkipBoundary else { return }
-        heldAtCmSkipBoundary = true
+        guard started, !stopped, synchronizer.rate > 0 else { return }
         // setRate を通らずに速さが変わる経路 (startIfReady など) があるので、戻す速さは止める瞬間の実際の速さにする
-        requestedRate = synchronizer.rate
+        holdNearCmSkipBoundary(rate: synchronizer.rate)
+    }
+
+    /// 時計が境界の手前に来ていれば止め、すぐ知らせる。止めたら true
+    @discardableResult
+    private func holdNearCmSkipBoundary(rate: Float) -> Bool {
+        guard let cmSkipBoundary, !heldAtCmSkipBoundary, rate > 0 else { return false }
+        let now = synchronizer.currentTime()
+        guard now.seconds + Double(rate) * Self.cmSkipLookahead >= cmSkipBoundary else { return false }
+        heldAtCmSkipBoundary = true
+        requestedRate = rate
         setClockRate(0, time: now)
         report(force: true)
+        return true
     }
 
     /// 再生の速さ (録画の一時停止・倍速)。1 で等速
@@ -346,6 +362,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             }
             requestedRate = Float(rate)
             guard !heldAtCmSkipBoundary else { return }
+            // 境界の手前で一時停止していたら、動かしてから見張りを待つと境界を越えうるので、動かす前に見る
+            if started, !stopped, holdNearCmSkipBoundary(rate: Float(rate)) { return }
             setClockRate(Float(rate), time: synchronizer.currentTime())
         }
     }
@@ -911,7 +929,8 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
             videoGap: gap,
             format: videoFormat,
             frameRate: videoFrameRate,
-            playbackStats: playbackStats
+            playbackStats: playbackStats,
+            cmSkipHeldAt: heldAtCmSkipBoundary ? cmSkipBoundary : nil
         ))
     }
 
