@@ -830,6 +830,23 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         Self.logger.notice("\(record.line, privacy: .public)")
     }
 
+    /// いまの再生位置 (報告と同じ物差し)。始まる前は nil。media の列で読む
+    var playbackPosition: Double? { started ? position(clock: clockSeconds) : nil }
+    /// 受け取り終えた映像の終わり (報告と同じ物差し)。始まる前は nil。media の列で読む
+    var receivedPosition: Double? { started ? position(clock: lastVideoEnd) : nil }
+
+    private func position(clock current: Double) -> Double {
+        if live {
+            return max(0, current - (startAt ?? current))
+        } else if ruler {
+            return current
+        } else if let first = firstPTS.values.min() {
+            // 追っかけは fMP4 の時刻が from を土台にしていないので、最初の PTS からの差で数える
+            return from + max(0, current - first)
+        }
+        return current
+    }
+
     private func report(message: String? = nil, force: Bool = false) {
         let now = Date()
         guard force || now.timeIntervalSince(lastReport) >= 0.5 else { return }
@@ -838,17 +855,7 @@ nonisolated final class MediaRenderer: @unchecked Sendable {
         // 一度知らせたら、次の setVideoEnabled まで再評価しない
         videoGap = false
         let current = clockSeconds
-        let position: Double
-        if live {
-            position = max(0, current - (startAt ?? current))
-        } else if ruler {
-            position = current
-        } else if let first = firstPTS.values.min() {
-            // 追っかけは fMP4 の時刻が from を土台にしていないので、最初の PTS からの差で数える
-            position = from + max(0, current - first)
-        } else {
-            position = current
-        }
+        let position = position(clock: current)
         let video = tracks.values.first { $0.kind == .video }
         let buffered = max(0, lastVideoEnd - current)
         if collectsPlaybackStats, now.timeIntervalSince(lastStatsReport) >= 0.5 {
