@@ -1312,9 +1312,7 @@ final class RecordingSession {
             return
         }
 
-        // レンダラは CM の始まりの cmSkipLead 手前で時計を止めるので、飛ばしもその分だけ手前から効かせる。
-        // 境界ちょうどで止まると足し戻しの丸めで CM の手前に落ちて飛ばず、時計が動き出すので 1ms 足す
-        let cmSkipPosition = position + PlaybackRules.cmSkipLead + 0.001
+        let cmSkipPosition = PlaybackRules.cmSkipPosition(position)
         if !isChase, isPlaying, state.isPlaying, cmSkipEnabled,
            let destination = PlaybackRules.cmSkipDestination(
                chapters: chapters, position: cmSkipPosition, lastSkippedEnd: lastCmSkipDestination
