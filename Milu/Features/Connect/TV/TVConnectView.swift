@@ -6,7 +6,7 @@ struct TVConnectView: View {
 
     var body: some View {
         @Bindable var model = model
-        ZStack(alignment: .bottom) {
+        ScrollView {
             VStack(spacing: 18) {
                 Image("AppMark")
                     .resizable()
@@ -21,6 +21,7 @@ struct TVConnectView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(6)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 // 地・枠・拡大は tvOS の TextField の既定の見た目に任せる
                 HStack(spacing: 24) {
@@ -69,17 +70,17 @@ struct TVConnectView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
                 .disabled(model.isConnecting)
+
+                Text("Milu は denpa の非公式クライアントです。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 24)
             }
             .frame(width: 1000)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .padding(.top, 190)
-
-            Text("Milu は denpa の非公式クライアントです。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 60)
+            .padding(.vertical, 36)
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .defaultScrollAnchor(.center, for: .alignment)
     }
 
     private func failureText(_ failure: AppModel.Failure) -> String {
