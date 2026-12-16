@@ -209,6 +209,25 @@ enum PlaybackRules {
         destination - position > 0.5 && destination < duration - 0.3
     }
 
+    /// レンダラが時計を止めて待つ時刻。`position` より後に始まり、始まりで飛ばしが効く CM の `start` のうち最も早いもの
+    nonisolated static func cmSkipBoundary(
+        chapters: [Chapter],
+        position: Double,
+        lastSkippedEnd: Double?,
+        duration: Double
+    ) -> Double? {
+        chapters
+            .filter { isCM($0) && $0.start > position }
+            .map(\.start)
+            .filter { start in
+                guard let destination = cmSkipDestination(
+                    chapters: chapters, position: start, lastSkippedEnd: lastSkippedEnd
+                ) else { return false }
+                return cmSkipAllowed(destination: destination, position: start, duration: duration)
+            }
+            .min()
+    }
+
     /// 先読みを止めるか (#22)。読み込み位置 `loadedUntil` が、これから CM 飛ばしで捨てる区間に `margin` 秒以上入っていれば止める。
     /// 再生が始まる前 (`started == false`) は止めない (CM の中から開いたとき、最初のコマまで溜まらなくなる)。
     /// 飛ばさない CM (飛ばし済み・録画の終わり・再生位置が CM 明けの手前 0.5 秒を切った) でも止めない。

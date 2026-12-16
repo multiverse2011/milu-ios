@@ -657,6 +657,106 @@ private final class MediaRendererBundleToken {}
         }
     }
 
+    @MainActor private final class BoundaryBox {
+        var states: [RendererState] = []
+    }
+
+    /// 録画として fixture を流し、再生が始まるまで待つ。`prepare` は reset の前に呼ぶ
+    private func playingRecording(
+        _ box: BoundaryBox, prepare: (MediaRenderer) -> Void = { _ in }
+    ) async throws -> MediaRenderer {
+        let renderer = MediaRenderer(displayLayer: AVSampleBufferDisplayLayer()) { state in
+            Task { @MainActor in box.states.append(state) }
+        }
+        prepare(renderer)
+        try await play(renderer, box, generation: 1)
+        return renderer
+    }
+
+    private func play(_ renderer: MediaRenderer, _ box: BoundaryBox, generation: Int) async throws {
+        let events = FMP4Demuxer().feed(try fixture("live-h264"))
+        renderer.reset(live: false, from: 0, ruler: true, generation: generation)
+        MediaQueue.media.async {
+            for event in events { renderer.handle(event) }
+        }
+        await waitUntil { box.states.contains { $0.generation == generation && $0.isPlaying } }
+    }
+
+    /// 時計の 0.3 秒先を境界にして、止まった報告が届くまで待つ。境界を返す
+    private func holdAtBoundary(_ renderer: MediaRenderer, _ box: BoundaryBox) async -> Double {
+        let boundary = MediaQueue.media.sync { renderer.clockSeconds } + 0.3
+        renderer.setCmSkipBoundary(boundary)
+        await waitUntil { box.states.contains { $0.timeline >= boundary } }
+        return boundary
+    }
+
+    private func clockRate(_ renderer: MediaRenderer, over duration: Duration) async throws -> Double {
+        let (clock0, wall0) = MediaQueue.media.sync { (renderer.clockSeconds, ContinuousClock.now) }
+        try await Task.sleep(for: duration)
+        let (clock1, wall1) = MediaQueue.media.sync { (renderer.clockSeconds, ContinuousClock.now) }
+        let elapsed = wall1 - wall0
+        return (clock1 - clock0) / (Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+    }
+
+    /// CM 飛ばしの境界に時計が達したら止めて、止めた位置を知らせる。境界を外せば進み直す
+    @Test func holdsClockAtCmSkipBoundaryAndResumesWhenCleared() async throws {
+        let box = BoundaryBox()
+        let renderer = try await playingRecording(box)
+        defer { renderer.stop() }
+
+        let boundary = await holdAtBoundary(renderer, box)
+        let reached = try #require(box.states.first { $0.timeline >= boundary })
+        // 境界を越えたのは 1 コマ程度まで
+        #expect(reached.timeline < boundary + 0.05)
+        #expect(reached.isPlaying)
+
+        // 止まったまま進まない
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(MediaQueue.media.sync { renderer.clockSeconds } < boundary + 0.05)
+
+        renderer.setCmSkipBoundary(nil)
+        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds } > boundary + 0.1 }
+    }
+
+    /// 一時停止 (速さ 0) のあと開き直して 1 倍で始まった時計も、境界を外せば進み直す
+    @Test func releasesCmSkipBoundaryAtTheActualRateAfterReopeningFromPause() async throws {
+        let box = BoundaryBox()
+        let renderer = try await playingRecording(box) { $0.setRate(0) }
+        defer { renderer.stop() }
+
+        let boundary = await holdAtBoundary(renderer, box)
+        renderer.setCmSkipBoundary(nil)
+        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds } > boundary + 0.1 }
+    }
+
+    /// 止めている間に頼まれた速さは覚えておき、境界を変えたら最後に頼まれた速さで戻す
+    @Test func releasesCmSkipBoundaryAtTheLastRequestedRate() async throws {
+        let box = BoundaryBox()
+        let renderer = try await playingRecording(box)
+        defer { renderer.stop() }
+
+        let boundary = await holdAtBoundary(renderer, box)
+        renderer.setRate(0)
+        renderer.setRate(2)
+        try await Task.sleep(for: .milliseconds(100))
+        // 頼まれても止めたまま
+        #expect(MediaQueue.media.sync { renderer.clockSeconds } < boundary + 0.05)
+
+        renderer.setCmSkipBoundary(boundary + 100)
+        #expect(try await clockRate(renderer, over: .milliseconds(300)) > 1.5)
+    }
+
+    /// 開き直すと境界と止めた印を捨てる。渡し直すまでは前の境界で止まらない
+    @Test func resetDiscardsCmSkipBoundary() async throws {
+        let box = BoundaryBox()
+        let renderer = try await playingRecording(box)
+        defer { renderer.stop() }
+
+        let boundary = await holdAtBoundary(renderer, box)
+        try await play(renderer, box, generation: 2)
+        await waitUntil { MediaQueue.media.sync { renderer.clockSeconds } > boundary + 0.1 }
+    }
+
     /// 開き直すと前のコマを捨て、新しい位置から映し始める
     @Test func resetFlushesAndStartsPresentingFromNewPosition() async throws {
         @MainActor final class Box {

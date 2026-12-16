@@ -195,6 +195,32 @@ struct PlaybackRulesTests {
         #expect(PlaybackRules.cmSkipDestination(chapters: [Chapter(start: 0, end: 100, title: "本編")], position: 50) == nil)
     }
 
+    @Test func cmSkipBoundary() {
+        func boundary(
+            _ chapters: [Chapter], position: Double, lastSkippedEnd: Double? = nil, duration: Double = 1790.5
+        ) -> Double? {
+            PlaybackRules.cmSkipBoundary(
+                chapters: chapters, position: position, lastSkippedEnd: lastSkippedEnd, duration: duration
+            )
+        }
+        // 本編の間は、次の CM の始まりで止める
+        #expect(boundary(chapters, position: 100) == 612.4)
+        // CM の始まりちょうど・CM の中では止めない (受け取った位置で飛ばす)
+        #expect(boundary(chapters, position: 612.4) == nil)
+        #expect(boundary(chapters, position: 650) == nil)
+        #expect(boundary(chapters, position: 800) == nil)
+        // 飛ばし済みの CM・録画の終わりの CM では止めない
+        #expect(boundary(chapters, position: 100, lastSkippedEnd: 702.4) == nil)
+        #expect(boundary(chapters, position: 100, duration: 702.5) == nil)
+        // 0.5 秒以下の CM は飛ばさないので止めない
+        let short = [Chapter(start: 0, end: 10, title: "本編"), Chapter(start: 10, end: 10.5, title: "CM")]
+        #expect(boundary(short, position: 5) == nil)
+        // 次の CM が飛ばせなければ、その先の CM で止める
+        let two = chapters + [Chapter(start: 1000, end: 1100, title: "CM")]
+        #expect(boundary(two, position: 100, lastSkippedEnd: 702.4) == 1000)
+        #expect(boundary(two, position: 750) == 1000)
+    }
+
     @Test func shouldPausePrefetchInsideCommercial() {
         func pause(
             _ loaded: Double, position: Double = 590, started: Bool = true,
