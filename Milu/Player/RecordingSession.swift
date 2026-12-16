@@ -1312,15 +1312,18 @@ final class RecordingSession {
             return
         }
 
+        // レンダラは CM の始まりの cmSkipLead 手前で時計を止めるので、飛ばしもその分だけ手前から効かせる。
+        // 境界ちょうどで止まると足し戻しの丸めで CM の手前に落ちて飛ばず、時計が動き出すので 1ms 足す
+        let cmSkipPosition = position + PlaybackRules.cmSkipLead + 0.001
         if !isChase, isPlaying, state.isPlaying, cmSkipEnabled,
            let destination = PlaybackRules.cmSkipDestination(
-               chapters: chapters, position: position, lastSkippedEnd: lastCmSkipDestination
+               chapters: chapters, position: cmSkipPosition, lastSkippedEnd: lastCmSkipDestination
            ),
-           PlaybackRules.cmSkipAllowed(destination: destination, position: position, duration: duration) {
+           PlaybackRules.cmSkipAllowed(destination: destination, position: cmSkipPosition, duration: duration) {
             seek(to: destination, skippingCommercial: true)
             return
         }
-        // 0.5 秒ごとの報告を待つと CM が流れるので、CM の始まりでレンダラに時計を止めさせ、止めた位置の報告で上の分岐が飛ばす。
+        // 0.5 秒ごとの報告を待つと CM が流れるので、CM の始まりの手前でレンダラに時計を止めさせ、止めた位置の報告で上の分岐が飛ばす。
         // 飛ばす報告で境界を渡し直すと、開き直す前に止めた時計が一瞬動き出すので、飛ばしより後に置く
         renderer?.setCmSkipBoundary(
             !isChase && cmSkipEnabled

@@ -209,7 +209,11 @@ enum PlaybackRules {
         destination - position > 0.5 && destination < duration - 0.3
     }
 
-    /// レンダラが時計を止めて待つ時刻。`position` より後に始まり、始まりで飛ばしが効く CM の `start` のうち最も早いもの
+    /// CM の始まりのこれだけ手前で時計を止め、飛ばしもここから効かせる。
+    /// 時計の見張り (20ms ごと) が始まりを過ぎてから止めると、CM の最初のコマが開き直しの間ずっと映るため
+    nonisolated static let cmSkipLead = 0.05
+
+    /// レンダラが時計を止めて待つ時刻。始まりで飛ばしが効く CM の `start - cmSkipLead` のうち、`position` より後で最も早いもの
     nonisolated static func cmSkipBoundary(
         chapters: [Chapter],
         position: Double,
@@ -217,7 +221,7 @@ enum PlaybackRules {
         duration: Double
     ) -> Double? {
         chapters
-            .filter { isCM($0) && $0.start > position }
+            .filter { isCM($0) && $0.start - cmSkipLead > position }
             .map(\.start)
             .filter { start in
                 guard let destination = cmSkipDestination(
@@ -226,6 +230,7 @@ enum PlaybackRules {
                 return cmSkipAllowed(destination: destination, position: start, duration: duration)
             }
             .min()
+            .map { $0 - cmSkipLead }
     }
 
     /// 先読みを止めるか (#22)。読み込み位置 `loadedUntil` が、これから CM 飛ばしで捨てる区間に `margin` 秒以上入っていれば止める。
